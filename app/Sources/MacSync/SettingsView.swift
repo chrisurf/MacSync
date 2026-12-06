@@ -54,6 +54,15 @@ private struct SyncTab: View {
     private var mode: String { model.config?.string("mode") ?? "two-way" }
     /// Choices for the journal retention; a value set by hand is added.
     private static let standardDays = [1, 3, 7, 14, 30, 90]
+    private static var trashDays: [Int] {
+        let current = ConfigFile.load()?.int("trash_retention_days", in: "sync") ?? 7
+        return Array(Set(standardDays + [current])).sorted()
+    }
+    /// Size limits of the trash in GB; 0 = none. A value set by hand is added.
+    private static var trashSizes: [Int] {
+        let current = ConfigFile.load()?.int("trash_max_gb", in: "sync") ?? 1
+        return Array(Set([1, 2, 5, 10, 20, 50, 0, current])).sorted { ($0 == 0 ? Int.max : $0) < ($1 == 0 ? Int.max : $1) }
+    }
     private static var journalDays: [Int] {
         let current = ConfigFile.load()?.int("journal_retention_days", in: "sync") ?? 7
         return Array(Set(standardDays + [current])).sorted()
@@ -83,6 +92,35 @@ private struct SyncTab: View {
                 }
             }
             .help("Wie lange „Protokoll anzeigen“ zurückreicht. Ältere Einträge werden gelöscht, sobald die Änderung gilt.")
+            Section {
+                Picker("Höchstens aufbewahren", selection: Binding(
+                    get: { model.config?.int("trash_retention_days", in: "sync") ?? 7 },
+                    set: { model.setConfig("trash_retention_days", $0, in: "sync") })) {
+                    ForEach(Self.trashDays, id: \.self) { d in
+                        Text(d == 1 ? "1 Tag" : "\(d) Tage").tag(d)
+                    }
+                }
+                Picker("Höchstens belegen", selection: Binding(
+                    get: { model.config?.int("trash_max_gb", in: "sync") ?? 1 },
+                    set: { model.setConfig("trash_max_gb", $0, in: "sync") })) {
+                    ForEach(Self.trashSizes, id: \.self) { g in
+                        Text(g == 0 ? "unbegrenzt" : "\(g) GB").tag(g)
+                    }
+                }
+                .help("Wird es mehr, werden die ältesten Fassungen zuerst gelöscht.")
+                LabeledContent("Belegt") {
+                    HStack {
+                        Text(model.status?.trash.map { Activity.bytes($0.bytes) } ?? "–")
+                        Button("Papierkorb leeren …", role: .destructive) { model.emptyTrash() }
+                            .disabled((model.status?.trash?.folders ?? 0) == 0)
+                    }
+                }
+            } header: {
+                Text("MacSync-Papierkorb")
+            } footer: {
+                Text("Frühere Fassungen von Dateien, die der andere Mac ersetzt oder gelöscht hat. Gelöscht wird, was zuerst eintritt: Ablauf der Tage oder Überschreiten der Größe (älteste zuerst). Wird die Platte zu voll für einen Abgleich, gehen die ältesten Fassungen ebenfalls zuerst.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             LabeledContent("Zustand", value: model.state.title)
             if let units = model.status?.units, !units.isEmpty {
                 ForEach(units, id: \.name) { u in

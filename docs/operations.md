@@ -79,7 +79,8 @@ sync_build_go = false         # vendor neben go.mod
 sync_build_terraform = false  # .terraform, .terragrunt-cache (Lock- und State-Dateien bleiben)
 sync_git = true               # .git-Ordner (aus: nur der Arbeitsbereich)
 tombstone_ttl_days = 30
-trash_retention_days = 14
+trash_retention_days = 7       # MacSync-Papierkorb: höchstens so viele Tage …
+trash_max_gb = 1               # … und so viele GB (älteste zuerst, 0 = unbegrenzt), was zuerst greift
 journal_retention_days = 7            # Protokoll (macsync log), auch in den Einstellungen
 ```
 
@@ -101,7 +102,7 @@ Konfigurationsänderungen werden beim Neustart des Daemons übernommen.
 | `macsync log [--unit u] [--since 1h] [--json]` | Journal |
 | `macsync pause [unit]` / `resume [unit]` | anhalten / fortsetzen |
 | `macsync prefer <unit> local\|remote\|newer\|none` | „dieser Mac gewinnt“; `newer`: die zuletzt geänderte Fassung gewinnt |
-| `macsync trash list` / `restore <pfad> [--to ziel]` | Papierkorb |
+| `macsync trash list` / `trash empty` / `restore <pfad> [--to ziel]` | Papierkorb anzeigen, leeren, wiederherstellen |
 | `macsync peers` / `unpair <device>` | Peers verwalten |
 
 Läuft ein Daemon, gehen ändernde Befehle über seinen Steuer-Socket; sonst

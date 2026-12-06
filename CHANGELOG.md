@@ -120,6 +120,16 @@ mit 0.5 verbinden sich nicht miteinander.
   (Globs wie `excludes`). Für einen ganzen Ordner: `macsync prefer <ordner>
   newer`. Offene Konflikte dieser Dateien erledigen sich beim nächsten
   Abgleich
+- MacSync-Papierkorb begrenzt nach Alter **und** Größe, was zuerst greift:
+  Standard 7 Tage (bisher 14) und höchstens 1 GB, darüber gehen die
+  ältesten Fassungen zuerst (`trash_retention_days`, `trash_max_gb`, 0 =
+  unbegrenzt; beides unter Einstellungen → Synchronisation). Aufgeräumt wird
+  direkt nach jedem Abgleich, nicht nur stündlich – ein wiederholt
+  gerendertes Projekt füllte die Platte sonst binnen Stunden (41,5 GB).
+  Passt ein Abgleich nicht auf die Platte, gehen ebenfalls zuerst die
+  ältesten Fassungen. Neu: „Papierkorb leeren …“ in den Einstellungen und
+  `macsync trash empty`. Eine Config mit `trash_retention_days = 14` behält
+  die 14 Tage, bis man sie ändert; die Größengrenze gilt sofort
 - Jedes Fenster nennt im Titel den Mac („MacSync – Konflikte · MacBook
   Pro M3 CH“), damit Screenshots beider Macs auseinanderzuhalten sind
 - Manager, pausiert: Hinweis „Synchronisation pausiert“ mit Knopf

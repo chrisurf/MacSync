@@ -81,7 +81,12 @@ pub struct SyncConfig {
     /// Synchronise Git's own folders (`.git`). Default: yes.
     pub sync_git: bool,
     pub tombstone_ttl_days: u64,
+    /// Previous versions in the MacSync trash are removed after this many
+    /// days …
     pub trash_retention_days: u64,
+    /// … or, oldest first, as soon as the trash holds more than this many
+    /// gigabytes – whichever comes first. 0 = no size limit.
+    pub trash_max_gb: u64,
     pub journal_retention_days: u64,
 }
 
@@ -123,7 +128,8 @@ impl Default for SyncConfig {
             sync_build_terraform: false,
             sync_git: true,
             tombstone_ttl_days: 30,
-            trash_retention_days: 14,
+            trash_retention_days: 7,
+            trash_max_gb: 1,
             journal_retention_days: 7,
         }
     }
@@ -260,6 +266,7 @@ impl Config {
         e.fsck_after_apply = self.sync.fsck_after_apply;
         e.tombstone_ttl_days = self.sync.tombstone_ttl_days;
         e.trash_retention_days = self.sync.trash_retention_days;
+        e.trash_max_bytes = self.sync.trash_max_gb.saturating_mul(1 << 30);
         e.journal_retention_days = self.sync.journal_retention_days;
         Ok(e)
     }

@@ -216,7 +216,7 @@ final class ConflictsModel: ObservableObject {
                 : "\(targets.count) Konflikte: \(label(choice))?"
             switch choice {
             case "remote":
-                alert.informativeText = "Die Fassung dieses Macs wird ersetzt. Sie bleibt 14 Tage im MacSync-Papierkorb (.macsync/trash) wiederherstellbar."
+                alert.informativeText = "Die Fassung dieses Macs wird ersetzt. Sie bleibt bis zu \(Paths.trashKeepText) im MacSync-Papierkorb (.macsync/trash) wiederherstellbar."
             case "local":
                 alert.informativeText = "\(peerName) übernimmt bei der nächsten Synchronisation die Fassung dieses Macs. Die Fassung von \(peerName) bleibt dort im MacSync-Papierkorb."
             default:

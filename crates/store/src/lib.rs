@@ -559,6 +559,14 @@ impl Store {
         Ok(())
     }
 
+    /// Forget the trash rows of everything below `dir` (removed from the trash).
+    pub fn forget_trashed_under(&self, dir: &str) -> Result<usize> {
+        let dir = dir.trim_end_matches('/');
+        Ok(self
+            .conn
+            .execute("DELETE FROM trashed WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'", [dir])?)
+    }
+
     /// Forget trash rows older than `cutoff_ms` (the files are gone by then).
     pub fn prune_trashed(&self, cutoff_ms: i64) -> Result<usize> {
         Ok(self.conn.execute("DELETE FROM trashed WHERE at_ms < ?1", [cutoff_ms])?)

@@ -19,15 +19,17 @@ mod pull;
 mod resolve;
 mod serve;
 pub mod telemetry;
+mod trash;
 mod win;
 
 pub use capture::{ScanOptions, ScanReport};
 pub use plan::{ActionKind, PlannedAction};
 pub use pull::{NoSpace, Outcome, PullOptions, PullQueue, PullReport, RetryLater};
 pub use resolve::{Choice, ConflictView, Side};
+pub use trash::TrashUsage;
 pub use win::WinReport;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -86,7 +88,10 @@ pub struct EngineConfig {
     /// Run `git fsck --connectivity-only` after applying objects or refs.
     pub fsck_after_apply: bool,
     pub tombstone_ttl_days: u64,
+    /// Previous versions are kept this many days at most …
     pub trash_retention_days: u64,
+    /// … and take this many bytes at most, oldest removed first (0 = no limit).
+    pub trash_max_bytes: u64,
     pub journal_retention_days: u64,
 }
 
@@ -102,7 +107,8 @@ impl EngineConfig {
             strip_quarantine: false,
             fsck_after_apply: true,
             tombstone_ttl_days: 30,
-            trash_retention_days: 14,
+            trash_retention_days: 7,
+            trash_max_bytes: 1 << 30,
             journal_retention_days: 7,
         }
     }
@@ -194,6 +200,10 @@ pub struct Engine {
     /// Bytes served to the peer so far and when the last ones went out.
     served_bytes: AtomicU64,
     served_ms: AtomicI64,
+    /// Transactions in progress: their trash folders stay.
+    trash_busy: Mutex<HashSet<String>>,
+    /// Size of the trash as of the last look.
+    trash_usage: Mutex<TrashUsage>,
 }
 
 /// Progress of the content transfer of one pull (receiving side).
@@ -267,6 +277,8 @@ impl Engine {
             transfer: Mutex::new(None),
             served_bytes: AtomicU64::new(0),
             served_ms: AtomicI64::new(0),
+            trash_busy: Mutex::new(HashSet::new()),
+            trash_usage: Mutex::new(TrashUsage::default()),
         };
         engine.recover()?;
         Ok(engine)
@@ -481,25 +493,12 @@ impl Engine {
         Ok(self.store().units()?.into_iter().map(|u| u.name).filter(|n| n.starts_with(&prefix)).collect())
     }
 
-    /// Remove expired trash, tombstones of in-sync units and old journal rows.
+    /// Enforce the trash limits, remove tombstones of in-sync units and old journal rows.
     pub fn housekeeping(&self, in_sync_units: &[String]) -> Result<()> {
         let now = macsync_fs::time::now_ms();
         let day = 86_400_000i64;
-        let trash_cutoff = now - self.cfg.trash_retention_days as i64 * day;
-        if let Ok(rd) = std::fs::read_dir(self.trash_root()) {
-            for e in rd.flatten() {
-                let old = e.metadata().and_then(|m| m.modified()).ok().is_some_and(|t| {
-                    t.duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| (d.as_millis() as i64) < trash_cutoff)
-                        .unwrap_or(false)
-                });
-                if old {
-                    let _ = macsync_fs::ops::remove_any(&e.path());
-                }
-            }
-        }
+        self.prune_trash()?;
         let store = self.store();
-        store.prune_trashed(trash_cutoff)?;
         let tomb_cutoff = now - self.cfg.tombstone_ttl_days as i64 * day;
         for u in in_sync_units {
             store.purge_tombstones(u, tomb_cutoff)?;

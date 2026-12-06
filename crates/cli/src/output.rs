@@ -180,6 +180,15 @@ pub fn trash(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn trash_emptied(v: &serde_json::Value) {
+    let folders = v["folders"].as_u64().unwrap_or(0);
+    if folders == 0 {
+        println!("trash is empty");
+    } else {
+        println!("removed {folders} trash folders ({})", bytes(v["bytes"].as_u64().unwrap_or(0)));
+    }
+}
+
 fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {

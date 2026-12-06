@@ -226,6 +226,13 @@ impl Engine {
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
         let waited = t.elapsed();
         let r = self.pull_unit_locked(peer, remote, names, opts);
+        if matches!(r.outcome, Outcome::Applied) && r.deletes + r.writes > 0 {
+            // Replaced versions went to the trash: keep it within its limits now,
+            // not only at the hourly housekeeping (a render run can add gigabytes).
+            if let Err(e) = self.prune_trash() {
+                tracing::warn!(error = %format!("{e:#}"), "trash prune failed");
+            }
+        }
         let took = t.elapsed();
         if took.as_millis() >= 100 || !matches!(r.outcome, Outcome::InSync) {
             let outcome = match &r.outcome {
@@ -499,6 +506,7 @@ impl Engine {
         }
 
         let tx = crate::new_tx_id();
+        let _held = self.hold_tx(&tx);
         let mut plan = Plan {
             tx: tx.clone(),
             unit: unit.to_string(),
@@ -1041,8 +1049,12 @@ impl Engine {
         // Only what comes over the network needs room: content this Mac
         // already has was cloned above and takes (almost) none on APFS.
         if remote_bytes > 0 {
-            let free = self.free_space(staging).unwrap_or(u64::MAX);
+            let mut free = self.free_space(staging).unwrap_or(u64::MAX);
             let need = remote_bytes.saturating_add(64 * 1024 * 1024);
+            if free < need && self.make_room(need - free)? > 0 {
+                // The oldest previous versions go before a pull fails.
+                free = self.free_space(staging).unwrap_or(u64::MAX);
+            }
             if free < need {
                 return Err(NoSpace { need, free }.into());
             }

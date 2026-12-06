@@ -69,6 +69,8 @@ pub enum IpcRequest {
         #[serde(default)]
         all: bool,
     },
+    /// Remove every previous version from the MacSync trash.
+    EmptyTrash,
     /// Resolve several conflicts with the same choice.
     ResolveMany {
         ids: Vec<i64>,
@@ -271,6 +273,7 @@ fn dispatch(req: IpcRequest, node: &Arc<Node>, shared: &Arc<Shared>) -> Result<V
             engine.store().dismiss_git_warning(&unit)?;
             json!("dismissed")
         }
+        IpcRequest::EmptyTrash => serde_json::to_value(engine.empty_trash()?)?,
         IpcRequest::ResolveMany { ids, choice } => {
             let v = resolve_many(engine, &ids, &choice)?;
             Daemon::kick(shared);

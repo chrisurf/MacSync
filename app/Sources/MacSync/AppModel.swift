@@ -73,6 +73,13 @@ struct Status: Decodable {
     /// Bytes served to the other Mac so far, and when the last ones went out.
     var servedBytes: Int64?
     var servedMs: Int64?
+    /// The MacSync trash on this Mac (previous versions).
+    struct Trash: Decodable {
+        var folders: Int
+        var bytes: Int64
+    }
+
+    var trash: Trash?
 
     var conflicts: Int { units.reduce(0) { $0 + $1.conflicts } }
     var lastSync: Date? {
@@ -454,6 +461,20 @@ final class AppModel: ObservableObject {
         guard var c = config else { return }
         c.set(key, value, in: section)
         saveAndRestart(c)
+    }
+
+    /// Remove every previous version from the MacSync trash, after asking.
+    func emptyTrash() {
+        let size = status?.trash.map { Activity.bytes($0.bytes) }
+        let alert = NSAlert()
+        alert.messageText = "MacSync-Papierkorb leeren?"
+        alert.informativeText = "Alle früheren Fassungen\(size.map { " (\($0))" } ?? "") werden endgültig gelöscht und lassen sich nicht mehr wiederherstellen. Deine aktuellen Dateien bleiben unberührt."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Abbrechen")
+        alert.addButton(withTitle: "Endgültig löschen").hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        send(["cmd": "empty-trash"], timeout: 300)
     }
 
     /// Remember the current network: MacSync listens here again although it

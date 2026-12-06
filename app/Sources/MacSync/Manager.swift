@@ -421,11 +421,11 @@ final class ManagerModel: ObservableObject {
         let alert = NSAlert()
         if here {
             alert.messageText = "\(names) auf \(peerName) überschreiben?"
-            alert.informativeText = "Der Stand dieses Macs gilt: Abweichende Dateien auf \(peerName) werden ersetzt, Dateien, die es nur dort gibt, entfernt. Die bisherigen Fassungen bleiben 14 Tage im MacSync-Papierkorb auf \(peerName). Offene Konflikte darin werden zugunsten dieses Macs gelöst."
+            alert.informativeText = "Der Stand dieses Macs gilt: Abweichende Dateien auf \(peerName) werden ersetzt, Dateien, die es nur dort gibt, entfernt. Die bisherigen Fassungen bleiben bis zu \(Paths.trashKeepText) im MacSync-Papierkorb auf \(peerName). Offene Konflikte darin werden zugunsten dieses Macs gelöst."
             alert.addButton(withTitle: "Auf \(peerName) überschreiben")
         } else {
             alert.messageText = "\(names) von \(peerName) übernehmen?"
-            alert.informativeText = "Der Stand von \(peerName) gilt: Abweichende Dateien auf diesem Mac werden ersetzt, Dateien, die es nur hier gibt, entfernt. Die bisherigen Fassungen bleiben 14 Tage im MacSync-Papierkorb auf diesem Mac. Offene Konflikte darin werden zugunsten von \(peerName) gelöst."
+            alert.informativeText = "Der Stand von \(peerName) gilt: Abweichende Dateien auf diesem Mac werden ersetzt, Dateien, die es nur hier gibt, entfernt. Die bisherigen Fassungen bleiben bis zu \(Paths.trashKeepText) im MacSync-Papierkorb auf diesem Mac. Offene Konflikte darin werden zugunsten von \(peerName) gelöst."
             alert.addButton(withTitle: "Von \(peerName) übernehmen")
         }
         alert.addButton(withTitle: "Abbrechen")
@@ -467,7 +467,7 @@ final class ManagerModel: ObservableObject {
         alert.messageText = targets.count == 1
             ? "„\(targets[0].name)“ in den Papierkorb legen?"
             : "\(targets.count) Objekte in den Papierkorb legen?"
-        alert.informativeText = "Sie werden auch auf \(peerName) gelöscht. Dort landen sie im MacSync-Papierkorb (14 Tage wiederherstellbar)."
+        alert.informativeText = "Sie werden auch auf \(peerName) gelöscht. Dort landen sie im MacSync-Papierkorb (bis zu \(Paths.trashKeepText) wiederherstellbar)."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "In den Papierkorb")
         alert.addButton(withTitle: "Abbrechen")

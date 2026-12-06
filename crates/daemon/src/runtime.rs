@@ -1106,6 +1106,7 @@ impl Daemon {
         let (served, served_ms) = node.engine.served();
         v["served_bytes"] = json!(served);
         v["served_ms"] = json!(served_ms);
+        v["trash"] = json!(node.engine.trash_usage());
         Ok(v)
     }
 

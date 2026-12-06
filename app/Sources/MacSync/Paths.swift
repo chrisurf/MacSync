@@ -44,6 +44,12 @@ enum Paths {
         ConfigFile.load()?.string("device_name") ?? Host.current().localizedName ?? "Mac"
     }
 
+    /// How long previous versions stay in the MacSync trash ("7 Tage").
+    static var trashKeepText: String {
+        let d = ConfigFile.load()?.int("trash_retention_days", in: "sync") ?? 7
+        return d == 1 ? "1 Tag" : "\(d) Tage"
+    }
+
     /// Window title naming this Mac, so screenshots of both Macs can be told apart.
     static func windowTitle(_ title: String) -> String {
         "\(title) · \(deviceName)"

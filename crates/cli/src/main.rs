@@ -191,7 +191,8 @@ enum Cmd {
     /// Direction preference for a unit: local ("this Mac wins"), remote, newer
     /// (the version changed last wins) or none.
     Prefer { unit: String, side: String },
-    /// Trash with previous versions (copy-on-write, kept 14 days).
+    /// Trash with previous versions (kept `trash_retention_days`, at most
+    /// `trash_max_gb`, whichever comes first).
     Trash {
         #[command(subcommand)]
         cmd: TrashCmd,
@@ -284,6 +285,8 @@ enum PairCmd {
 #[derive(Subcommand)]
 enum TrashCmd {
     List,
+    /// Remove every previous version now.
+    Empty,
 }
 
 #[derive(Subcommand)]
@@ -711,6 +714,11 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Trash { cmd: TrashCmd::List } => {
             let trash = cfg.root().join(".macsync/trash");
             output::trash(&trash)?;
+            Ok(())
+        }
+        Cmd::Trash { cmd: TrashCmd::Empty } => {
+            let v = via_daemon(&cfg, IpcRequest::EmptyTrash, |n| Ok(serde_json::to_value(n.engine.empty_trash()?)?))?;
+            output::trash_emptied(&v);
             Ok(())
         }
         Cmd::Restore { path, to } => restore(&cfg, &path, to.as_deref()),

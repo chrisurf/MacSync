@@ -151,4 +151,4 @@ Ergänzend:
 | `<state_dir>/identity.key` | X25519-Schlüsselpaar (0600) |
 | `<state_dir>/conflicts/` | fremde Versionen bei Konflikten |
 | `<root>/.macsync/staging/` | Staging je Transaktion |
-| `<root>/.macsync/trash/` | Papierkorb (14 Tage) |
+| `<root>/.macsync/trash/` | Papierkorb (7 Tage, höchstens 1 GB – was zuerst greift) |
