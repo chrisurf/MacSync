@@ -66,13 +66,13 @@ enum ConflictText {
         }
     }
 
-    static func symbol(_ c: String) -> String {
+    static func icon(_ c: String) -> Lucide {
         switch c {
-        case "concurrent-modify": return "arrow.triangle.branch"
-        case "kind-change": return "doc.on.doc"
-        case "git-state": return "point.3.connected.trianglepath.dotted"
-        case "case-collision": return "textformat"
-        default: return "exclamationmark.triangle"
+        case "concurrent-modify": return .gitBranch
+        case "kind-change": return .copy
+        case "git-state": return .network
+        case "case-collision": return .arrowDownUp
+        default: return .triangleAlert
         }
     }
 
@@ -293,92 +293,107 @@ struct ConflictsView: View {
     @ObservedObject var model: ConflictsModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
-            HStack(spacing: 0) {
-                sidebar.frame(width: 210)
-                Divider()
-                table.frame(minWidth: 380)
-                Divider()
-                ConflictDetail(model: model)
-                    .frame(width: 330)
+        HStack(spacing: 0) {
+            sidebar.frame(width: 230)
+            Hairline(vertical: true)
+            VStack(spacing: 0) {
+                TabStrip(tabs: [.init(id: "c", icon: .triangleAlert,
+                                      title: model.unit.map { $0 == "." ? "Hauptverzeichnis" : $0 } ?? "Alle Ordner")],
+                         active: "c")
+                toolbar
+                if let e = model.error, model.loaded {
+                    HintBar(text: e, icon: .triangleAlert, color: Theme.warn)
+                }
+                table
             }
-            Divider()
-            footer.padding(10)
+            .frame(minWidth: 380)
+            Hairline(vertical: true)
+            ConflictDetail(model: model)
+                .frame(width: 340)
         }
-        .frame(minWidth: 940, minHeight: 480)
+        .background(Theme.bgPane)
     }
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
-            Picker("", selection: $model.filter) {
-                ForEach(ConflictsModel.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        HStack(spacing: 6) {
+            Segmented(selection: $model.filter, options: ConflictsModel.Filter.allCases.map { ($0, $0.rawValue) })
+            Menu {
+                Button("Alle Arten") { model.kind = nil }
+                Divider()
+                ForEach(model.kinds, id: \.self) { k in
+                    Button(ConflictText.title(k)) { model.kind = k }
+                }
+            } label: {
+                Label(model.kind.map(ConflictText.title) ?? "Alle Arten", icon: .listFilter)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
-            Picker("Art", selection: $model.kind) {
-                Text("Alle Arten").tag(String?.none)
-                ForEach(model.kinds, id: \.self) { Text(ConflictText.title($0)).tag(String?.some($0)) }
-            }
-            .frame(width: 230)
-            Spacer()
-            TextField("Suchen", text: $model.search)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 180)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            Spacer(minLength: 8)
+            Button { model.selection = Set(model.shown.map(\.id)) } label: { Glyph(.listTree) }
+                .buttonStyle(.icon)
+                .keyboardShortcut("a", modifiers: [.command])
+                .disabled(model.shown.isEmpty)
+                .help("Alle auswählen (⌘A)")
+            Button {
+                if let i = model.selected.first {
+                    ManagerWindow.shared.show(path: ([i.unit == "." ? "" : i.unit, (i.localPath as NSString).deletingLastPathComponent]).filter { !$0.isEmpty }.joined(separator: "/"))
+                }
+            } label: { Glyph(.folderOpen) }
+                .buttonStyle(.icon)
+                .disabled(model.selected.count != 1)
+                .help("Im Manager zeigen")
+            Button { model.refresh() } label: { Glyph(.rotateCw) }
+                .buttonStyle(.icon)
+                .help("Neu laden")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .frame(height: 38)
+        .overlay(alignment: .bottom) { Hairline() }
     }
 
     private var sidebar: some View {
-        List(selection: Binding(get: { model.unit ?? "" }, set: { model.unit = ($0?.isEmpty ?? true) ? nil : $0 })) {
-            Label {
-                HStack { Text("Alle Ordner"); Spacer(); count(model.listed.count) }
-            } icon: {
-                Image(systemName: "tray.full")
-            }
-            .tag("")
-            Section("Ordner") {
-                ForEach(model.units, id: \.name) { u in
-                    Label {
-                        HStack { Text(u.name == "." ? "Hauptverzeichnis" : u.name).lineLimit(1).truncationMode(.middle); Spacer(); count(u.count) }
-                    } icon: {
-                        Image(systemName: "folder.fill").foregroundStyle(Brand.accent)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 1) {
+                SectionHeader("Konflikte")
+                SidebarItem(icon: .inbox, title: "Alle Ordner", count: model.listed.count,
+                            selected: model.unit == nil) { model.unit = nil }
+                if !model.units.isEmpty {
+                    SectionHeader("Ordner")
+                    ForEach(model.units, id: \.name) { u in
+                        SidebarItem(icon: .folder, title: u.name == "." ? "Hauptverzeichnis" : u.name, count: u.count,
+                                    selected: model.unit == u.name, iconColor: Theme.folder) { model.unit = u.name }
                     }
-                    .tag(u.name)
                 }
             }
+            .padding(.bottom, 12)
         }
-        .listStyle(.sidebar)
-    }
-
-    private func count(_ n: Int) -> some View {
-        Text("\(n)").monospacedDigit().foregroundStyle(.secondary)
+        .background(Theme.bgSidebar)
     }
 
     private var table: some View {
         Table(model.shown, selection: $model.selection) {
             TableColumn("Datei") { i in
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(i.name).lineLimit(1)
+                    Text(i.name).lineLimit(1).foregroundStyle(Theme.text)
                     if !i.folder.isEmpty {
-                        Text(i.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Text(i.folder).font(Theme.fontSmall).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.head)
                     }
                 }
             }
             .width(min: 160, ideal: 230)
             TableColumn("Art") { i in
-                Label(ConflictText.title(i.conflictClass), systemImage: ConflictText.symbol(i.conflictClass))
-                    .foregroundStyle(i.isOpen ? Color.red : Color.secondary)
+                Label(ConflictText.title(i.conflictClass), icon: ConflictText.icon(i.conflictClass))
+                    .foregroundStyle(i.isOpen ? Theme.danger : Theme.text3)
                     .lineLimit(1)
             }
             .width(min: 120, ideal: 160)
             TableColumn(model.filter == .open ? "Seit" : "Gelöst") { i in
-                Text((i.resolved ?? i.created).formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary)
+                Text((i.resolved ?? i.created).formatted(date: .numeric, time: .shortened)).foregroundStyle(Theme.text3)
             }
             .width(min: 120, ideal: 130)
         }
+        .themedTable(key: model.filter.rawValue)
         .contextMenu(forSelectionType: ConflictItem.ID.self) { ids in
             let items = model.shown.filter { ids.contains($0.id) && $0.isOpen }
             if !items.isEmpty {
@@ -396,44 +411,16 @@ struct ConflictsView: View {
         }
         .overlay {
             if model.shown.isEmpty {
-                VStack(spacing: 6) {
-                    if let e = model.error, !model.loaded {
-                        Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    } else if !model.loaded {
-                        ProgressView()
-                    } else if model.filter == .open && model.listed.isEmpty {
-                        Label("Keine offenen Konflikte", systemImage: "checkmark.circle").foregroundStyle(.green)
-                    } else {
-                        Text("Keine Treffer").foregroundStyle(.secondary)
-                    }
+                if let e = model.error, !model.loaded {
+                    Empty(icon: .triangleAlert, text: e, color: Theme.warn)
+                } else if !model.loaded {
+                    ProgressView().controlSize(.small)
+                } else if model.filter == .open && model.listed.isEmpty {
+                    Empty(icon: .circleCheck, text: "Keine offenen Konflikte", color: Theme.ok)
+                } else {
+                    Empty(icon: .search, text: "Keine Treffer")
                 }
             }
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let b = model.busy {
-                ProgressView().controlSize(.small)
-                Text(b)
-            } else if let e = model.error, model.loaded {
-                Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).lineLimit(2)
-            } else if let n = model.notice {
-                Label(n, systemImage: "checkmark.circle").foregroundStyle(.green)
-            } else {
-                let n = model.shown.count
-                Text(n == 1 ? "1 Konflikt" : "\(n) Konflikte").foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Alle auswählen") { model.selection = Set(model.shown.map(\.id)) }
-                .keyboardShortcut("a", modifiers: [.command])
-                .disabled(model.shown.isEmpty)
-            Button("Im Manager zeigen") {
-                if let i = model.selected.first { ManagerWindow.shared.show(path: ([i.unit == "." ? "" : i.unit, (i.localPath as NSString).deletingLastPathComponent]).filter { !$0.isEmpty }.joined(separator: "/")) }
-            }
-            .disabled(model.selected.count != 1)
-            Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                .help("Neu laden")
         }
     }
 }
@@ -444,29 +431,34 @@ private struct ConflictDetail: View {
 
     var body: some View {
         let sel = model.selected
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if sel.count == 1, let i = sel.first {
-                    single(i)
-                } else if sel.count > 1 {
-                    several(sel)
-                } else {
-                    intro
+        VStack(spacing: 0) {
+            SectionHeader(sel.count > 1 ? "Auswahl" : "Details")
+                .frame(height: 34, alignment: .bottom)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if sel.count == 1, let i = sel.first {
+                        single(i)
+                    } else if sel.count > 1 {
+                        several(sel)
+                    } else {
+                        intro
+                    }
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .background(Theme.bgSidebar)
         .disabled(model.busy != nil)
     }
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Konflikte").font(.title3.bold())
+            Text("Konflikte").font(.system(size: 15, weight: .semibold))
             Text("Ein Konflikt entsteht, wenn dieselbe Datei auf beiden Macs geändert wurde, bevor Alpine Sync abgleichen konnte. Alpine Sync überschreibt dann nichts, sondern hält die Fassung von \(model.peerName) zurück, bis du entscheidest.")
+                .foregroundStyle(Theme.text2)
             Text("Links einen Konflikt auswählen, um beide Fassungen zu vergleichen. Für viele gleichartige Konflikte: Ordner wählen, **Alle auswählen** (⌘A), dann gesammelt lösen.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.text3)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -474,24 +466,25 @@ private struct ConflictDetail: View {
     @ViewBuilder
     private func single(_ i: ConflictItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(i.name).font(.title3.bold()).lineLimit(2)
+            Text(i.name).font(.system(size: 15, weight: .semibold)).lineLimit(2)
             Text([i.unit == "." ? "" : i.unit, i.path].filter { !$0.isEmpty }.joined(separator: "/"))
-                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                .font(Theme.fontMono).foregroundStyle(Theme.text3).textSelection(.enabled)
         }
-        Label(ConflictText.title(i.conflictClass), systemImage: ConflictText.symbol(i.conflictClass))
-            .foregroundStyle(i.isOpen ? .red : .secondary)
-            .font(.headline)
+        Label(ConflictText.title(i.conflictClass), icon: ConflictText.icon(i.conflictClass))
+            .foregroundStyle(i.isOpen ? Theme.danger : Theme.text3)
+            .font(.system(size: 13, weight: .semibold))
         Text(ConflictText.explain(i, peer: model.peerName))
+            .foregroundStyle(Theme.text2)
             .fixedSize(horizontal: false, vertical: true)
 
         let newer = newerSide(i)
-        SideBox(title: "Dieser Mac", side: i.local, newer: newer == .local,
+        SideBox(title: "Dieser Mac", icon: .laptop, side: i.local, newer: newer == .local,
                 name: i.conflictClass == "case-collision" ? (i.localPath as NSString).lastPathComponent : nil,
                 note: nil,
                 open: { model.open(i.local.file) }, reveal: { model.reveal(i.local.file) },
                 keep: i.isOpen ? { model.resolve([i], keep: "local") } : nil,
                 keepTitle: "Diese behalten")
-        SideBox(title: model.peerName, side: i.remote, newer: newer == .remote,
+        SideBox(title: model.peerName, icon: .monitor, side: i.remote, newer: newer == .remote,
                 name: i.conflictClass == "case-collision" ? i.name : nil,
                 note: i.remote.file != nil ? "Kopie in der Konfliktablage" : nil,
                 open: { model.open(i.remote.file) }, reveal: { model.reveal(i.remote.file) },
@@ -501,52 +494,56 @@ private struct ConflictDetail: View {
         if i.isOpen {
             HStack {
                 if i.bothFiles {
-                    Button { model.compare(i) } label: { Label("Vergleichen", systemImage: "rectangle.split.2x1") }
+                    Button { model.compare(i) } label: { Label("Vergleichen", icon: .columns2) }
+                        .buttonStyle(.app)
                         .help(FileManager.default.fileExists(atPath: ConflictsModel.fileMerge) ? "Mit FileMerge vergleichen" : "Beide Fassungen öffnen")
                 }
                 if i.canKeepBoth {
-                    Button { model.resolve([i], keep: "both") } label: { Label("Beide behalten", systemImage: "plus.square.on.square") }
+                    Button { model.resolve([i], keep: "both") } label: { Label("Beide behalten", icon: .copyPlus) }
+                        .buttonStyle(.app)
                         .help("Die Fassung von \(model.peerName) kommt als „… .conflict-…“ neben deine Datei")
                 }
             }
         } else {
             Label("\(ConflictText.resolution(i.resolution, peer: model.peerName)) · \(i.resolved?.formatted(date: .abbreviated, time: .shortened) ?? "")",
-                  systemImage: "checkmark.circle")
-                .foregroundStyle(.green)
+                  icon: .circleCheck)
+                .foregroundStyle(Theme.ok)
         }
         Text("Seit \(i.created.formatted(date: .abbreviated, time: .shortened)) · #\(i.id)")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(Theme.fontSmall).foregroundStyle(Theme.text3)
     }
 
     @ViewBuilder
     private func several(_ sel: [ConflictItem]) -> some View {
         let open = sel.filter(\.isOpen)
-        Text("\(sel.count) Konflikte ausgewählt").font(.title3.bold())
+        Text("\(sel.count) Konflikte ausgewählt").font(.system(size: 15, weight: .semibold))
         let byKind = Dictionary(grouping: sel, by: \.conflictClass).sorted { $0.key < $1.key }
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(byKind, id: \.key) { k, v in
-                Label("\(v.count) × \(ConflictText.title(k))", systemImage: ConflictText.symbol(k))
+                Label("\(v.count) × \(ConflictText.title(k))", icon: ConflictText.icon(k)).foregroundStyle(Theme.text2)
             }
         }
         if !open.isEmpty {
             if open.contains(where: { $0.conflictClass == "case-collision" }) {
                 Text("Bei Groß-/Kleinschreibung: die Seite übernehmen, deren Schreibweise gelten soll – meist die neue.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(Theme.fontSmall).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 8) {
                 Button { model.resolve(open, keep: "local") } label: {
-                    Label("Alle: Version dieses Macs behalten", systemImage: "laptopcomputer").frame(maxWidth: .infinity, alignment: .leading)
+                    Label("Alle: Version dieses Macs behalten", icon: .laptop).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .buttonStyle(.app)
                 Button { model.resolve(open, keep: "remote") } label: {
-                    Label("Alle: Version von \(model.peerName) übernehmen", systemImage: "arrow.down.circle").frame(maxWidth: .infinity, alignment: .leading)
+                    Label("Alle: Version von \(model.peerName) übernehmen", icon: .circleArrowDown).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .buttonStyle(.app)
                 if open.allSatisfy(\.canKeepBoth) {
                     Button { model.resolve(open, keep: "both") } label: {
-                        Label("Alle: beide behalten", systemImage: "plus.square.on.square").frame(maxWidth: .infinity, alignment: .leading)
+                        Label("Alle: beide behalten", icon: .copyPlus).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .buttonStyle(.app)
                 }
             }
-            .controlSize(.large)
         }
     }
 
@@ -560,6 +557,7 @@ private struct ConflictDetail: View {
 
 private struct SideBox: View {
     let title: String
+    let icon: Lucide
     let side: ConflictSide
     let newer: Bool
     /// Spelling of the name on this side (case collisions).
@@ -571,33 +569,28 @@ private struct SideBox: View {
     let keepTitle: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(.headline).lineLimit(1)
-                if newer {
-                    Text("neuer").font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Brand.accent.opacity(0.18))).foregroundStyle(Brand.accent)
-                }
+        Card(highlight: newer) {
+            HStack(spacing: 6) {
+                Glyph(icon).foregroundStyle(Theme.text3)
+                Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                if newer { Tag(text: "neuer") }
                 Spacer()
             }
             if let name { row("Name", name) }
             row("Zustand", state)
             if let s = side.size { row("Größe", Activity.bytes(s)) }
             if let d = side.modified { row("Geändert", d.formatted(date: .abbreviated, time: .shortened)) }
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
-            HStack {
+            if let note { Text(note).font(Theme.fontSmall).foregroundStyle(Theme.text3) }
+            HStack(spacing: 4) {
                 if side.file != nil {
-                    Button("Öffnen", action: open)
-                    Button { reveal() } label: { Image(systemName: "magnifyingglass") }.help("Im Finder zeigen")
+                    Button("Öffnen", action: open).buttonStyle(.app)
+                    Button { reveal() } label: { Glyph(.externalLink) }.buttonStyle(.icon).help("Im Finder zeigen")
                 }
                 Spacer()
-                if let keep { Button(keepTitle, action: keep).buttonStyle(.borderedProminent) }
+                if let keep { Button(keepTitle, action: keep).buttonStyle(.appPrimary) }
             }
             .controlSize(.small)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(newer ? Brand.accent.opacity(0.5) : Color(nsColor: .separatorColor)))
     }
 
     private var state: String {
@@ -615,55 +608,39 @@ private struct SideBox: View {
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(k).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
-            Text(v).lineLimit(1).truncationMode(.middle)
+            Text(k).foregroundStyle(Theme.text3).frame(width: 70, alignment: .leading)
+            Text(v).lineLimit(1).truncationMode(.middle).foregroundStyle(Theme.text)
         }
-        .font(.callout)
+        .font(Theme.fontSmall)
     }
 }
 
-/// The conflicts window.
+/// Holder of the conflicts' model; the view lives in the main window.
 @MainActor
-final class ConflictsWindow: NSObject, NSWindowDelegate {
+final class ConflictsWindow: NSObject, ObservableObject {
     static let shared = ConflictsWindow()
-    private var window: NSWindow?
-    private(set) var model: ConflictsModel?
+    @Published private(set) var model: ConflictsModel?
 
     func show(select id: Int64? = nil) {
-        if let w = window, let m = model {
+        if let m = model {
             if let id { m.select(id: id) }
-            w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            Workbench.shared.show(.conflicts)
             return
         }
         let m = ConflictsModel()
-        let w = NSWindow(contentViewController: NSHostingController(rootView: ConflictsView(model: m).tint(Brand.accent)))
-        w.title = Paths.windowTitle("Alpine Sync – Konflikte")
-        w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-        w.setContentSize(NSSize(width: 1080, height: 600))
-        w.isReleasedWhenClosed = false
-        w.delegate = self
-        let snapshot = Env.value("SNAPSHOT")
-        if snapshot == nil { w.setFrameAutosaveName("AlpineSyncConflicts") }
-        w.center()
         model = m
-        window = w
         m.start()
         if let id { m.select(id: id) }
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        Workbench.shared.show(.conflicts)
         // Documentation screenshots (see ManagerWindow).
-        if let snapshot {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak w] in
-                guard let w, let frame = w.contentView?.superview else { return }
-                ManagerWindow.snapshot(frame, to: URL(fileURLWithPath: snapshot))
-            }
+        if let snapshot = Env.value("SNAPSHOT") {
+            Workbench.shared.snapshot(to: snapshot, after: 4)
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
+    /// The main window closes.
+    func close() {
         model?.stop()
         model = nil
-        window = nil
     }
 }

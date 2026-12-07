@@ -555,19 +555,28 @@ final class TreeNode: ObservableObject, Identifiable {
     }
 }
 
+
+// MARK: - folder tree
+
 private struct FolderTree: View {
     @ObservedObject var model: ManagerModel
 
     var body: some View {
-        List(selection: Binding(
-            get: { model.treeSelection },
-            set: { id in
-                guard let id, id != model.treeSelection else { return }
-                model.go(id)
-            })) {
-            TreeRow(node: model.tree)
+        VStack(spacing: 0) {
+            SectionHeader("Sync-Ordner")
+            List(selection: Binding(
+                get: { model.treeSelection },
+                set: { id in
+                    guard let id, id != model.treeSelection else { return }
+                    model.go(id)
+                })) {
+                TreeRow(node: model.tree)
+            }
+            .listStyle(.sidebar)
+            .environment(\.defaultMinListRowHeight, 26)
+            .paneBackground(Theme.bgSidebar)
         }
-        .listStyle(.sidebar)
+        .background(Theme.bgSidebar)
     }
 }
 
@@ -587,39 +596,39 @@ private struct TreeRow: View {
     }
 
     private var label: some View {
-        HStack(spacing: 6) {
-            Image(systemName: node.id.isEmpty ? "externaldrive.fill" : (node.isUnit ? "folder.fill" : "folder"))
-                .foregroundStyle(Brand.accent)
-            Text(node.title).lineLimit(1)
+        HStack(spacing: 8) {
+            Glyph(node.id.isEmpty ? .hardDrive : .folder).foregroundStyle(node.id.isEmpty ? Theme.text2 : Theme.folder)
+            Text(node.title).lineLimit(1).foregroundStyle(Theme.text)
             Spacer(minLength: 4)
             if node.paused {
-                Image(systemName: "pause.circle.fill").foregroundStyle(.orange).font(.caption)
+                Glyph(.circlePause, size: 12).foregroundStyle(Theme.warn)
             } else if node.state != "synced" {
-                Circle().fill(dot).frame(width: 7, height: 7).help(node.state)
+                Circle().fill(dot).frame(width: 6, height: 6).help(node.state)
             }
         }
+        .font(Theme.font)
         .tag(node.id)
     }
 
     private var dot: Color {
         switch node.state {
-        case "conflict": return .red
-        case "delete-on-peer", "delete-here": return .orange
-        case "unknown": return .gray
-        default: return Brand.accent
+        case "conflict": return Theme.danger
+        case "delete-on-peer", "delete-here": return Theme.warn
+        case "unknown": return Theme.text3
+        default: return Theme.accent
         }
     }
 }
 
 /// Draggable vertical divider that sets the width of the view on its left.
-private struct SplitDivider: View {
+struct SplitDivider: View {
     @Binding var width: Double
     let range: ClosedRange<Double>
     @State private var start: Double?
 
     var body: some View {
         Rectangle()
-            .fill(Color(nsColor: .separatorColor))
+            .fill(Theme.border)
             .frame(width: 1)
             .padding(.horizontal, 3) // wider grab area
             .contentShape(Rectangle())
@@ -641,43 +650,63 @@ private struct SplitDivider: View {
 
 // MARK: - view
 
+extension ManagerModel {
+    /// Entries and how far their state is known – for the status bar.
+    var footerText: String {
+        guard listed else { return "Ordner wird gelesen …" }
+        let n = rows.count
+        var s = n == 1 ? "1 Eintrag" : "\(n) Einträge"
+        switch phase {
+        case .loading, .local: s += " · Status wird geladen …"
+        case .noDaemon: s += " · Synchronisation läuft nicht"
+        case .failed: s += " · Status nicht verfügbar"
+        case .done(remote: false): s += " · Status des anderen Mac unbekannt"
+        case .done(remote: true):
+            let pending = rows.filter { r in r.item.map { !$0.isSynced } ?? !r.onDisk }.count
+            s += pending > 0 ? " · \(pending) nicht synchron" : " · alles synchron"
+        }
+        return s
+    }
+}
+
 struct ManagerView: View {
     @ObservedObject var model: ManagerModel
     @ObservedObject var app = AppModel.shared
     @AppStorage("managerShowTree") private var showTree = true
     /// About a fifth of the default window, like the Finder sidebar.
-    @AppStorage("managerTreeWidth") private var treeWidth = 210.0
+    @AppStorage("managerTreeWidth") private var treeWidth = 240.0
 
     var body: some View {
-        VStack(spacing: 0) {
-            ProgressHeader(app: app, peer: model.peerName)
-                .padding(12)
-            Divider()
-            HStack(spacing: 0) {
-                if showTree {
-                    FolderTree(model: model)
-                        .frame(width: treeWidth)
-                    SplitDivider(width: $treeWidth, range: 150...460)
-                }
-                VStack(spacing: 0) {
-                    toolbar
-                    hints
-                    table
-                }
-                .frame(minWidth: 560)
+        HStack(spacing: 0) {
+            if showTree {
+                FolderTree(model: model)
+                    .frame(width: treeWidth)
+                SplitDivider(width: $treeWidth, range: 160...460)
             }
-            Divider()
-            footer.padding(10)
+            VStack(spacing: 0) {
+                TabStrip(tabs: [.init(id: "folder", icon: model.path.isEmpty ? .hardDrive : .folderOpen,
+                                      title: model.crumbs.last?.title ?? "")],
+                         active: "folder")
+                toolbar
+                hints
+                table
+            }
+            .frame(minWidth: 560)
+            .background(Theme.bgPane)
         }
-        .frame(minWidth: 820, minHeight: 480)
     }
 
+    /// Navigation like in Alpine Finder: sidebar, up, path; on the right the
+    /// filter and the actions for the selection.
     private var toolbar: some View {
-        HStack(spacing: 8) {
-            Button { withAnimation { showTree.toggle() } } label: { Image(systemName: "sidebar.left") }
-                .help(showTree ? "Verzeichnisbaum ausblenden" : "Verzeichnisbaum einblenden")
+        let sel = model.selected
+        return HStack(spacing: 2) {
+            Button { withAnimation { showTree.toggle() } } label: { Glyph(.panelLeft) }
+                .buttonStyle(IconButtonStyle(on: showTree))
+                .help(showTree ? "Verzeichnisbaum ausblenden (⌃⌘S)" : "Verzeichnisbaum einblenden (⌃⌘S)")
                 .keyboardShortcut("s", modifiers: [.command, .control])
-            Button { model.up() } label: { Image(systemName: "chevron.left") }
+            Button { model.up() } label: { Glyph(.arrowUp) }
+                .buttonStyle(.icon)
                 .disabled(model.crumbs.count < 2)
                 .help("Übergeordneter Ordner (⌘↑)")
                 .keyboardShortcut(.upArrow, modifiers: .command)
@@ -686,43 +715,60 @@ struct ManagerView: View {
                 .keyboardShortcut(.downArrow, modifiers: .command)
                 .frame(width: 0, height: 0)
                 .opacity(0)
-            ForEach(Array(model.crumbs.enumerated()), id: \.offset) { i, c in
-                if i > 0 { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
-                Button(c.title) { model.go(c.path) }
-                    .buttonStyle(.plain)
-                    .fontWeight(i == model.crumbs.count - 1 ? .semibold : .regular)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            Spacer()
-            if let n = app.status?.conflicts, n > 0 {
-                Button { ConflictsWindow.shared.show() } label: {
-                    Label(n == 1 ? "1 Konflikt" : "\(n) Konflikte", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+            HStack(spacing: 2) {
+                ForEach(Array(model.crumbs.enumerated()), id: \.offset) { i, c in
+                    if i > 0 { Glyph(.chevronRight, size: 12).foregroundStyle(Theme.text3) }
+                    Button(c.title) { model.go(c.path) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(i == model.crumbs.count - 1 ? Theme.text : Theme.text2)
+                        .fontWeight(i == model.crumbs.count - 1 ? .medium : .regular)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 4)
                 }
+            }
+            .padding(.leading, 4)
+            Spacer(minLength: 8)
+            if let n = app.status?.conflicts, n > 0 {
+                Button { Workbench.shared.open(.conflicts) } label: {
+                    Label(n == 1 ? "1 Konflikt" : "\(n) Konflikte", icon: .triangleAlert).foregroundStyle(Theme.danger)
+                }
+                .buttonStyle(.icon)
                 .help("Alle Konflikte anzeigen und lösen (⌘K)")
             }
-            Picker("", selection: $model.filter) {
-                ForEach(ManagerModel.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Segmented(selection: $model.filter, options: ManagerModel.Filter.allCases.map { ($0, $0.rawValue) })
+                .padding(.horizontal, 4)
+            if sel.count == 1, let r = sel.first, r.isUnit {
+                Button { model.setPaused(r, !r.paused) } label: { Glyph(r.paused ? .play : .pause) }
+                    .buttonStyle(.icon)
+                    .help(r.paused ? "„\(r.name)“ fortsetzen" : "„\(r.name)“ pausieren")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 200)
-            TextField("Suchen", text: $model.search)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 160)
+            Button { model.reveal(sel) } label: { Glyph(.externalLink) }
+                .buttonStyle(.icon)
+                .disabled(!sel.contains(where: \.onDisk))
+                .help("Im Finder zeigen")
+            Button { model.syncNow(sel.isEmpty ? model.rows : sel) } label: { Glyph(.folderSync) }
+                .buttonStyle(.icon)
+                .keyboardShortcut("s", modifiers: [.command])
+                .help(sel.isEmpty ? "Diesen Ordner jetzt synchronisieren (⌘S)" : "Auswahl jetzt synchronisieren (⌘S)")
+            Button { model.refresh() } label: { Glyph(.rotateCw) }
+                .buttonStyle(.icon)
+                .help("Neu laden")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .frame(height: 38)
+        .background(Theme.bgPane)
+        .overlay(alignment: .bottom) { Hairline() }
     }
 
     /// Slim notes above the list; they never replace it.
     @ViewBuilder
     private var hints: some View {
         if let e = model.error {
-            HintBar(text: e, symbol: "exclamationmark.triangle.fill", color: .orange)
+            HintBar(text: e, icon: .triangleAlert, color: Theme.warn)
         }
         if model.phase == .noDaemon {
-            HintBar(text: "Synchronisation läuft nicht – Dateien ohne Status", symbol: "pause.circle.fill", color: .secondary,
+            HintBar(text: "Synchronisation läuft nicht – Dateien ohne Status", icon: .circleStop, color: Theme.text3,
                     action: ("Synchronisation starten", {
                         app.startSync()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { model.refresh() }
@@ -731,7 +777,7 @@ struct ManagerView: View {
             // Hidden in an unknown network: the peer can't reach this Mac,
             // so say why and offer the fix right here.
             HintBar(text: "Unbekanntes Netz – Alpine Sync ist hier unsichtbar, die Macs finden sich nicht. Vertraust du diesem Netz?",
-                    symbol: "lock.shield", color: .orange,
+                    icon: .shieldAlert, color: Theme.warn,
                     action: ("Diesem Netz vertrauen", {
                         app.trustNetwork()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { model.refresh() }
@@ -740,28 +786,28 @@ struct ManagerView: View {
             // Paused: this Mac neither captures nor asks the other one, so
             // "not reachable" would point to the wrong cause.
             HintBar(text: "Synchronisation pausiert – Änderungen dieses Mac gehen nicht hinaus, \(model.peerName) wird nicht abgefragt",
-                    symbol: "pause.circle.fill", color: .orange,
+                    icon: .circlePause, color: Theme.warn,
                     action: ("Fortsetzen", {
                         app.resume()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { model.refresh() }
                     }))
         } else if model.peerUnreachable {
             HintBar(text: "\(model.peerName) nicht erreichbar – Status des anderen Mac unbekannt",
-                    symbol: "wifi.exclamationmark", color: .orange)
+                    icon: .wifiOff, color: Theme.warn)
         }
     }
 
     private var table: some View {
         Table(model.shown, selection: $model.selection) {
             TableColumn("Name") { row in
-                HStack(spacing: 6) {
-                    Image(systemName: icon(row)).foregroundStyle(row.isDir ? Brand.accent : .secondary)
-                    Text(row.name).lineLimit(1)
+                HStack(spacing: 8) {
+                    Glyph(icon(row)).foregroundStyle(row.isDir ? Theme.folder : Theme.text3)
+                    Text(row.name).lineLimit(1).foregroundStyle(Theme.text)
                 }
                 .opacity(row.onDisk ? 1 : 0.5)
                 .help(row.onDisk ? row.path : "Nicht auf diesem Mac")
             }
-            .width(min: 160, ideal: 220)
+            .width(min: 160, ideal: 240)
             TableColumn("Dieser Mac") { row in
                 if row.onDisk {
                     let newer = model.remoteKnown && (row.item?.state == "to-peer" || row.item?.state == "delete-on-peer")
@@ -777,17 +823,18 @@ struct ManagerView: View {
             TableColumn("Status") { row in
                 StateCell(row: row, phase: model.phase, peer: model.peerName, first: isFirst(row))
             }
-                .width(min: 150, ideal: 190)
+            .width(min: 150, ideal: 190)
             TableColumn("Größe") { row in
-                Text(row.size.map { Activity.bytes($0) } ?? "–").foregroundStyle(.secondary).monospacedDigit()
+                Text(row.size.map { Activity.bytes($0) } ?? "–").foregroundStyle(Theme.text3).monospacedDigit()
             }
             .width(min: 60, ideal: 80)
             TableColumn("Geändert") { row in
                 Text(row.mtime.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "–")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.text3)
             }
             .width(min: 110, ideal: 140)
         }
+        .themedTable(key: model.peerName)
         .contextMenu(forSelectionType: ManagerRow.ID.self) { ids in
             menu(for: model.rows.filter { ids.contains($0.id) })
         } primaryAction: { ids in
@@ -800,19 +847,19 @@ struct ManagerView: View {
         }
         .overlay {
             if model.listed, model.shown.isEmpty {
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
                     if !model.search.isEmpty {
-                        Text("Keine Treffer").foregroundStyle(.secondary)
+                        Empty(icon: .search, text: "Keine Treffer")
                     } else if model.filter == .pending {
                         if model.remoteKnown {
-                            Label("Hier ist alles synchron", systemImage: "checkmark.circle").foregroundStyle(.green)
+                            Empty(icon: .circleCheck, text: "Hier ist alles synchron", color: Theme.ok)
                         } else {
-                            Text("Keine bekannten Abweichungen").foregroundStyle(.secondary)
+                            Empty(icon: .circleDashed, text: "Keine bekannten Abweichungen")
                         }
                     } else if !model.exists {
-                        Text("Ordner nicht auf diesem Mac").foregroundStyle(.secondary)
+                        Empty(icon: .folder, text: "Ordner nicht auf diesem Mac")
                     } else {
-                        Text("Leer").foregroundStyle(.secondary)
+                        Empty(icon: .folderOpen, text: "Leer")
                     }
                 }
             }
@@ -823,16 +870,16 @@ struct ManagerView: View {
     private func remoteCell(_ row: ManagerRow) -> some View {
         switch model.phase {
         case .loading, .local:
-            Text("…").foregroundStyle(.tertiary).help("Status wird geladen …")
+            Text("…").foregroundStyle(Theme.text3).help("Status wird geladen …")
         case .noDaemon, .failed:
-            Text("–").foregroundStyle(.tertiary)
+            Text("–").foregroundStyle(Theme.text3)
         case .done(remote: false):
             PresenceCell(presence: "unknown", newer: false)
         case .done(remote: true):
             if let i = row.item {
                 PresenceCell(presence: i.remote, newer: i.state == "from-peer" || i.state == "delete-here")
             } else {
-                Text("–").foregroundStyle(.tertiary)
+                Text("–").foregroundStyle(Theme.text3)
             }
         }
     }
@@ -888,106 +935,26 @@ struct ManagerView: View {
         }
     }
 
-    private var footerText: String {
-        guard model.listed else { return "Ordner wird gelesen …" }
-        let n = model.rows.count
-        var s = n == 1 ? "1 Eintrag" : "\(n) Einträge"
-        switch model.phase {
-        case .loading, .local: s += " · Status wird geladen …"
-        case .noDaemon: s += " · Synchronisation läuft nicht"
-        case .failed: s += " · Status nicht verfügbar"
-        case .done(remote: false): s += " · Status des anderen Mac unbekannt"
-        case .done(remote: true):
-            let pending = model.rows.filter { r in r.item.map { !$0.isSynced } ?? !r.onDisk }.count
-            s += pending > 0 ? " · \(pending) nicht synchron" : " · alles synchron"
-        }
-        return s
-    }
-
-    private var footer: some View {
-        let sel = model.selected
-        return HStack(spacing: 8) {
-            Text(footerText).foregroundStyle(.secondary)
-            if model.statusLoading {
-                ProgressView().controlSize(.small)
-            }
-            Spacer()
-            Text(app.versionLine).font(.caption).foregroundStyle(.tertiary)
-            if sel.count == 1, let r = sel.first, r.isUnit {
-                Button(r.paused ? "Fortsetzen" : "Pausieren") { model.setPaused(r, !r.paused) }
-            }
-            Button("Im Finder zeigen") { model.reveal(sel.isEmpty ? [] : sel) }.disabled(!sel.contains(where: \.onDisk))
-            Button("Jetzt synchronisieren") { model.syncNow(sel.isEmpty ? model.rows : sel) }
-                .keyboardShortcut("s", modifiers: [.command])
-            Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                .help("Neu laden")
-        }
-    }
-
-    private func icon(_ row: ManagerRow) -> String {
-        if row.isUnit { return "folder.fill" }
+    private func icon(_ row: ManagerRow) -> Lucide {
         switch row.kind {
-        case "dir": return "folder"
-        case "symlink": return "arrowshape.turn.up.right"
-        default: return "doc"
+        case "dir": return row.isUnit && !row.path.contains("/") ? .folder : (row.isUnit ? .folderGit2 : .folder)
+        case "symlink": return .fileSymlink
+        default: return .file
         }
     }
 }
 
-private struct HintBar: View {
+/// Placeholder in an empty list: a large quiet icon and one line.
+struct Empty: View {
+    let icon: Lucide
     let text: String
-    let symbol: String
-    let color: Color
-    var action: (title: String, run: () -> Void)?
+    var color: Color = Theme.text3
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).foregroundStyle(color)
-            Text(text).foregroundStyle(.secondary).lineLimit(2)
-            Spacer(minLength: 0)
-            if let action {
-                Button(action.title, action: action.run).controlSize(.small)
-            }
+        VStack(spacing: 8) {
+            Glyph(icon, size: 28, stroke: 1.5).foregroundStyle(color.opacity(0.8))
+            Text(text).foregroundStyle(color == Theme.text3 ? Theme.text2 : color)
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .background(color.opacity(0.08))
-    }
-}
-
-/// Transfer progress on top of the manager.
-private struct ProgressHeader: View {
-    @ObservedObject var app: AppModel
-    let peer: String
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(nsImage: MenuIcon.image(for: app.state, frame: app.spinFrame))
-            VStack(alignment: .leading, spacing: 4) {
-                if let a = app.activity {
-                    Text(a.summary(peer: peer)).font(.headline)
-                    if a.direction == .receiving {
-                        ProgressView(value: a.fraction ?? 0)
-                        Text(detail(a)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                } else {
-                    Text(app.state.title).font(.headline)
-                    if let d = app.status?.lastSync {
-                        Text("Zuletzt synchronisiert " + RelativeDateTimeFormatter().localizedString(for: d, relativeTo: Date()))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            Spacer()
-        }
-    }
-
-    private func detail(_ a: Activity) -> String {
-        var s = "\(a.filesDone) von \(a.filesTotal) Dateien · \(Activity.bytes(a.bytesDone)) von \(Activity.bytes(a.bytesTotal))"
-        if a.rate > 0, !a.stalled { s += " · \(Activity.bytes(Int64(a.rate)))/s" }
-        if !a.current.isEmpty { s += " · \(a.unit == "." ? "" : a.unit + "/")\(a.current)" }
-        return s
     }
 }
 
@@ -999,14 +966,14 @@ private struct PresenceCell: View {
     var body: some View {
         switch presence {
         case "present":
-            Label(newer ? "neuer" : "vorhanden", systemImage: newer ? "circle.fill" : "checkmark")
-                .foregroundStyle(newer ? Brand.accent : Color.green)
+            Label(newer ? "neuer" : "vorhanden", icon: newer ? .circleDot : .check)
+                .foregroundStyle(newer ? Theme.accent : Theme.ok)
         case "deleted":
-            Label("gelöscht", systemImage: "trash").foregroundStyle(newer ? Brand.accent : Color.secondary)
+            Label("gelöscht", icon: .trash2).foregroundStyle(newer ? Theme.accent : Theme.text3)
         case "missing":
-            Label("fehlt", systemImage: "minus").foregroundStyle(.secondary)
+            Label("fehlt", icon: .minus).foregroundStyle(Theme.text3)
         default:
-            Label("unbekannt", systemImage: "questionmark").foregroundStyle(.secondary)
+            Label("unbekannt", icon: .circleQuestionMark).foregroundStyle(Theme.text3)
         }
     }
 }
@@ -1021,23 +988,23 @@ private struct StateCell: View {
         if let d = describe() {
             HStack(spacing: 6) {
                 if first {
-                    Image(systemName: "arrow.up.to.line.circle.fill").foregroundStyle(Brand.accent)
+                    Glyph(.arrowUpToLine).foregroundStyle(Theme.accent)
                         .help("Vorgezogen: wird als Nächstes synchronisiert")
                 }
-                Label(d.text, systemImage: d.symbol).foregroundStyle(d.color).lineLimit(1)
+                Label(d.text, icon: d.icon).foregroundStyle(d.color).lineLimit(1)
                     .help(longText ?? d.text)
                 if let n = row.item?.gitNotice {
-                    Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
+                    Glyph(.shieldAlert).foregroundStyle(Theme.warn)
                         .help(gitNoticeText(n))
                 }
             }
         } else if phase == .loading || phase == .local {
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini)
-                Text("Status wird geladen …").foregroundStyle(.secondary).lineLimit(1)
+                Text("Status wird geladen …").foregroundStyle(Theme.text3).lineLimit(1)
             }
         } else {
-            Text("–").foregroundStyle(.tertiary).help(phase == .noDaemon ? "Synchronisation läuft nicht" : "Kein Status")
+            Text("–").foregroundStyle(Theme.text3).help(phase == .noDaemon ? "Synchronisation läuft nicht" : "Kein Status")
         }
     }
 
@@ -1061,91 +1028,77 @@ private struct StateCell: View {
     }
 
     /// `nil`: nothing known (yet).
-    private func describe() -> (text: String, symbol: String, color: Color)? {
+    private func describe() -> (text: String, icon: Lucide, color: Color)? {
         let known = phase == .done(remote: true)
         guard let i = row.item else {
             // Not in the daemon's database: new since the last scan, or excluded.
             switch phase {
-            case .local, .done: return ("Noch nicht erfasst", "circle.dashed", .secondary)
+            case .local, .done: return ("Noch nicht erfasst", .circleDashed, Theme.text3)
             default: return nil
             }
         }
-        if i.conflictId != nil || i.state == "conflict" { return ("Konflikt", "exclamationmark.triangle.fill", .red) }
-        if i.paused && !(known && i.isSynced) { return ("Pausiert", "pause.circle.fill", .orange) }
+        if i.conflictId != nil || i.state == "conflict" { return ("Konflikt", .triangleAlert, Theme.danger) }
+        if i.paused && !(known && i.isSynced) { return ("Pausiert", .circlePause, Theme.warn) }
         if !known {
             guard case .done = phase else { return nil }
-            if !row.onDisk { return ("Hier gelöscht", "trash.circle", .secondary) }
-            return ("Status unbekannt", "questionmark.circle", .secondary)
+            if !row.onDisk { return ("Hier gelöscht", .trash2, Theme.text3) }
+            return ("Status unbekannt", .circleQuestionMark, Theme.text3)
         }
         switch i.state {
-        case "synced": return ("Synchron", "checkmark.circle.fill", .green)
-        case "to-peer": return ("Wird gesendet", "arrow.right.circle.fill", Brand.accent)
-        case "from-peer" where !row.onDisk: return ("Nur auf \(peer)", "arrow.left.circle.fill", Brand.accent)
-        case "from-peer": return ("Wird geholt", "arrow.left.circle.fill", Brand.accent)
-        case "delete-on-peer": return ("Wird dort gelöscht", "trash.circle.fill", .orange)
-        case "delete-here": return ("Wird hier gelöscht", "trash.circle.fill", .orange)
-        case "differs": return ("Änderungen", "arrow.triangle.2.circlepath.circle.fill", Brand.accent)
-        case "old-commit": return ("Alter Stand ausgecheckt", "clock.arrow.circlepath", .orange)
-        default: return ("Unbekannt", "questionmark.circle", .secondary)
+        case "synced": return ("Synchron", .circleCheck, Theme.ok)
+        case "to-peer": return ("Wird gesendet", .circleArrowRight, Theme.accent)
+        case "from-peer" where !row.onDisk: return ("Nur auf \(peer)", .circleArrowLeft, Theme.accent)
+        case "from-peer": return ("Wird geholt", .circleArrowLeft, Theme.accent)
+        case "delete-on-peer": return ("Wird dort gelöscht", .trash2, Theme.warn)
+        case "delete-here": return ("Wird hier gelöscht", .trash2, Theme.warn)
+        case "differs": return ("Änderungen", .refreshCw, Theme.accent)
+        case "old-commit": return ("Alter Stand ausgecheckt", .history, Theme.warn)
+        default: return ("Unbekannt", .circleQuestionMark, Theme.text3)
         }
     }
 }
 
-/// The sync manager window.
+/// Holder of the manager's model; the view lives in the main window.
 @MainActor
-final class ManagerWindow: NSObject, NSWindowDelegate {
+final class ManagerWindow: NSObject, ObservableObject {
     static let shared = ManagerWindow()
-    private var window: NSWindow?
-    private(set) var model: ManagerModel?
+    @Published private(set) var model: ManagerModel?
 
     func show(path: String? = nil) {
-        if let w = window {
-            if let path, let m = model { m.go(path) }
-            w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+        if let m = model {
+            if let path { m.go(path) }
+            Workbench.shared.show(.files)
             return
         }
         let m = ManagerModel()
-        let w = NSWindow(contentViewController: NSHostingController(rootView: ManagerView(model: m).tint(Brand.accent)))
-        w.title = Paths.windowTitle("Alpine Sync – Synchronisations-Manager")
-        w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-        w.setContentSize(NSSize(width: 1100, height: 600))
-        w.isReleasedWhenClosed = false
-        w.delegate = self
-        if Env.value("SNAPSHOT") == nil {
-            w.setFrameAutosaveName("AlpineSyncManager")
-        }
-        w.center()
         model = m
-        window = w
         m.start(path: path)
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        Workbench.shared.show(.files)
         // Documentation screenshots: ALPINESYNC_SNAPSHOT=/path.png renders the
-        // window content once the listing has loaded (after
-        // ALPINESYNC_SNAPSHOT_DELAY seconds, default 4).
+        // window once the listing has loaded (after ALPINESYNC_SNAPSHOT_DELAY
+        // seconds, default 4).
         let env = ProcessInfo.processInfo.environment
         if let path = env["ALPINESYNC_SNAPSHOT"] {
-            let delay = env["ALPINESYNC_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 4
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak w] in
-                guard let w, let frame = w.contentView?.superview else { return }
-                ManagerWindow.snapshot(frame, to: URL(fileURLWithPath: path))
-            }
+            Workbench.shared.snapshot(to: path, after: env["ALPINESYNC_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 4)
         }
+    }
+
+    /// The main window closes: stop polling.
+    func close() {
+        model?.stop()
+        model = nil
     }
 
     /// Renders a view hierarchy (incl. title bar) at 2x via its layers.
     static func snapshot(_ view: NSView, to url: URL) {
         let scale: CGFloat = 2
         let size = view.bounds.size
+        view.wantsLayer = true
         guard let layer = view.layer,
               let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
         ctx.scaleBy(x: scale, y: scale)
-        if !view.isFlipped {
-            // layer.render draws in the layer's coordinate system
-        }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
         layer.render(in: ctx)
@@ -1153,11 +1106,5 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
         guard let img = ctx.makeImage() else { return }
         let rep = NSBitmapImageRep(cgImage: img)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        model?.stop()
-        model = nil
-        window = nil
     }
 }

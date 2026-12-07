@@ -85,8 +85,9 @@ sagt mit `remote`, ob der Stand des anderen Macs enthalten ist.
 
 ## 6. Bedienung des Managers
 
-Öffnen: Menü → **Synchronisations-Manager …** (⌘M) oder
-`open -a Alpine Sync --args --manager`.
+Öffnen: Menü → **Synchronisations-Manager** (⌘M) oder
+`open -a "Alpine Sync" --args --manager`. Ab 0.6.0 ist der Manager eine Ansicht
+des Hauptfensters (siehe ADR-0014); der Fortschritt steht in der Statusleiste.
 
 ```
 ┌ Empfange 42 % · noch ca. 2 Min. ───────────────────────────────────────┐

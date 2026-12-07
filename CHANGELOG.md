@@ -1,6 +1,26 @@
 # Changelog
 
-## 0.5.0 (in Arbeit)
+## 0.6.0 (in Arbeit)
+
+**Gestaltung wie Alpine Finder** (ADR-0014): Alpine Sync sieht jetzt aus wie
+die anderen Apps von Alpine Perspective – aufgebaut wie VS Code, in Navy und
+Violett, mit den Lucide-Icons von Alpine Finder.
+
+### App
+- Ein Hauptfenster statt vier: Aktivitätsleiste mit Synchronisations-Manager
+  (⌘M), Konflikte (⌘K, mit Zähler), Ordnerabgleich (⌘O) und Einstellungen
+  (⌘,); eigene Titelleiste mit Suche (⌘F); Tabs mit Akzentlinie; violette
+  Statusleiste mit Zustand, anderem Mac, Konflikten, Fortschritt und Version.
+- Menü der Menüleiste neu: Zustand mit Pausieren/Fortsetzen, anderer Mac,
+  Sync-Ordner, Hinweise und alle Befehle mit Icons und Kurzbefehlen.
+- Farben, Schrift und Abstände als Tokens wie in Alpine Finder, hell und
+  dunkel; Tabellen mit ruhigem Kopf statt grauer Systemleiste.
+- Lucide-Icons überall statt SF Symbols; der Ordnerabgleich zeigt Zustände als
+  farbige Symbole statt Emojis.
+- Einstellungen als Ansicht mit Seitenleiste (Allgemein, Synchronisation,
+  Ordner, Gerät); Einrichtung und Dateivergleich im selben Theme.
+
+## 0.5.0 (2026-12-07)
 
 **MacSync heisst jetzt Alpine Sync** – Teil der App-Familie von Alpine
 Perspective (Herausgeber), mit neuem Icon, Menüleisten-Symbol und den

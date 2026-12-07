@@ -45,10 +45,21 @@ Zustand auf einen Blick, die Pfeile drehen sich, solange übertragen wird:
   <img src="docs/images/menubar.png" width="720" alt="Zustände in der Menüleiste">
 </p>
 
-Der **Synchronisations-Manager** (Menü → Synchronisations-Manager …, ⌘M) zeigt
-jede Datei mit ihrem Zustand auf **diesem Mac** und dem **anderen Mac** –
-synchron, wird gesendet, wird geholt, wird gelöscht oder Konflikt. Links der
-Verzeichnisbaum, oben der Fortschritt mit Restzeit:
+Ein Klick darauf öffnet das Menü: Zustand, der andere Mac, Hinweise und alle
+Befehle mit ihren Kurzbefehlen.
+
+<p align="center">
+  <img src="docs/images/menu.png" width="320" alt="Menü der Menüleiste">
+</p>
+
+Das **Hauptfenster** ist aufgebaut wie Alpine Finder und VS Code: links die
+Aktivitätsleiste mit **Synchronisations-Manager** (⌘M), **Konflikte** (⌘K),
+**Ordnerabgleich** (⌘O) und **Einstellungen** (⌘,), oben die Suche (⌘F), unten
+die violette Statusleiste mit Zustand, anderem Mac, Fortschritt und Version.
+
+Der Synchronisations-Manager zeigt jede Datei mit ihrem Zustand auf **diesem
+Mac** und dem **anderen Mac** – synchron, wird gesendet, wird geholt, wird
+gelöscht oder Konflikt. Links der Verzeichnisbaum:
 
 <p align="center">
   <img src="docs/images/manager.png" width="880" alt="Synchronisations-Manager mit Verzeichnisbaum">

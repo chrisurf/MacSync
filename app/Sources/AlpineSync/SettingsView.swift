@@ -1,16 +1,52 @@
 import AppKit
 import SwiftUI
 
+/// Settings as a view of the main window: categories on the left (as the
+/// sidebar of Alpine Finder), the chosen one on the right.
 struct SettingsView: View {
-    var body: some View {
-        TabView {
-            GeneralTab().tabItem { Label("Allgemein", systemImage: "gearshape") }
-            SyncTab().tabItem { Label("Synchronisation", systemImage: "folder") }
-            FoldersTab().tabItem { Label("Ordner", systemImage: "shippingbox") }
-            DeviceTab().tabItem { Label("Gerät", systemImage: "laptopcomputer") }
+    enum Page: String, CaseIterable {
+        case general = "Allgemein", sync = "Synchronisation", folders = "Ordner", device = "Gerät"
+
+        var icon: Lucide {
+            switch self {
+            case .general: return .settings
+            case .sync: return .folderSync
+            case .folders: return .package
+            case .device: return .laptop
+            }
         }
-        .frame(width: 480)
-        .padding()
+    }
+
+    @AppStorage("settingsPage") private var page: Page = .general
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
+                SectionHeader("Einstellungen")
+                ForEach(Page.allCases, id: \.self) { p in
+                    SidebarItem(icon: p.icon, title: p.rawValue, selected: page == p) { page = p }
+                }
+                Spacer()
+            }
+            .frame(width: 230)
+            .background(Theme.bgSidebar)
+            Hairline(vertical: true)
+            VStack(spacing: 0) {
+                TabStrip(tabs: [.init(id: page.rawValue, icon: page.icon, title: page.rawValue)], active: page.rawValue)
+                Group {
+                    switch page {
+                    case .general: GeneralTab()
+                    case .sync: SyncTab()
+                    case .folders: FoldersTab()
+                    case .device: DeviceTab()
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .frame(maxWidth: 640, maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Theme.bgPane)
+        }
     }
 }
 
@@ -22,9 +58,9 @@ private struct GeneralTab: View {
     var body: some View {
         VStack(spacing: 0) {
             BrandHeader(subtitle: "Version \(Bundle.main.shortVersion) · \(Brand.company)")
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
                 .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.top, 16)
             form
         }
     }
@@ -50,7 +86,7 @@ private struct GeneralTab: View {
                 }
             }
             if let e = model.lastError {
-                Text(e).foregroundStyle(.red).font(.caption)
+                Text(e).foregroundStyle(Theme.danger).font(.caption)
             }
         }
         .formStyle(.grouped)

@@ -78,6 +78,15 @@ shot() { # shot <file> [folder]
 shot manager.png
 shot manager-folder.png Notizen
 
+# The menu of the menu bar icon (rendered in a window of its own).
+rm -f "$OUT/menu.png"
+ALPINESYNC_SNAPSHOT="$PWD/$OUT/menu.png" ALPINESYNC_CONFIG="$T/b.toml" "$APP" --menu >/dev/null 2>&1 &
+pid=$!
+for _ in $(seq 1 20); do [ -f "$OUT/menu.png" ] && break; sleep 0.5; done
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+echo "wrote $OUT/menu.png"
+
 # Menu bar states and the app icon.
 {
   echo 'import AppKit'

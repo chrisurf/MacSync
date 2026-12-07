@@ -1,9 +1,14 @@
 # Ordnerabgleich (App)
 
-Fenster der Menüleisten-App, das eine ältere Kopie (ALT, links) mit einer
+Ansicht im Hauptfenster der App (Aktivitätsleiste → Ordnerabgleich, ⌘O), die
+eine ältere Kopie (ALT, links) mit einer
 neueren (NEU, rechts) vergleicht und fehlende oder neuere Dateien aus ALT nach
 NEU übernimmt. Die Logik liegt in Rust (`alpinesync dupes`), die App zeigt nur an
 und ruft das mitgelieferte `alpinesync` auf.
+
+Die Zustände zeigt die App als Lucide-Symbole in den Farben des Themes
+(dieselbe Bedeutung wie die Emojis der Befehlszeile, siehe
+[duplicates.md](duplicates.md)).
 
 ## Ablauf
 

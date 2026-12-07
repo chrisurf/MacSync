@@ -1003,7 +1003,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "macsync-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "hex",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-daemon"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-dupes"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "globset",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-engine"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-fs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "globset",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-gitaware"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "macsync-core",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-net"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "macsync-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "macsync-core",

@@ -44,13 +44,13 @@ private struct ReconcileError: View {
     var body: some View {
         if model.error != nil || model.needsFullDiskAccess {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Glyph(.triangleAlert).foregroundStyle(Theme.warn)
                 VStack(alignment: .leading, spacing: 4) {
                     if let e = model.error { Text(e).textSelection(.enabled) }
                     if model.needsFullDiskAccess {
                         if let n = model.comparison?.skipped.count, n > 0, model.error == nil {
-                            Text(n == 1 ? "1 Pfad war nicht lesbar – dort ist keine Aussage möglich (❌)."
-                                 : "\(n) Pfade waren nicht lesbar – dort ist keine Aussage möglich (❌).")
+                            Text(n == 1 ? "1 Pfad war nicht lesbar – dort ist keine Aussage möglich."
+                                 : "\(n) Pfade waren nicht lesbar – dort ist keine Aussage möglich.")
                         }
                         Text("Für Ordner wie Google Drive, iCloud oder Dokumente braucht Alpine Sync den Festplattenvollzugriff.")
                             .foregroundStyle(.secondary)
@@ -58,12 +58,13 @@ private struct ReconcileError: View {
                 }
                 Spacer()
                 if model.needsFullDiskAccess {
-                    Button("Festplattenvollzugriff öffnen …") { ReconcileModel.openFullDiskAccess() }
+                    Button("Festplattenvollzugriff öffnen …") { ReconcileModel.openFullDiskAccess() }.buttonStyle(.app)
                 }
             }
-            .font(.callout)
+            .font(Theme.fontSmall)
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.1)))
+            .background(RoundedRectangle(cornerRadius: Theme.radiusSm).fill(Theme.warn.opacity(0.1)))
+            .overlay(alignment: .leading) { Rectangle().fill(Theme.warn).frame(width: 2) }
         }
     }
 }
@@ -74,16 +75,19 @@ private struct ReconcilePicker: View {
     @ObservedObject var model: ReconcileModel
 
     var body: some View {
+        VStack(spacing: 0) {
+        TabStrip(tabs: [.init(id: "r", icon: .gitCompareArrows, title: "Ordner wählen")], active: "r")
         VStack(spacing: 20) {
             VStack(spacing: 6) {
-                Text("Ordnerabgleich").font(.title2.weight(.semibold))
+                Text("Ordnerabgleich").font(.system(size: 20, weight: .semibold))
                 Text("Vergleicht eine ältere Kopie mit der aktuellen und übernimmt, was in NEU fehlt oder in ALT neuer ist.\nNichts wird überschrieben oder endgültig gelöscht.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 14) {
                 FolderPane(title: "ALT", subtitle: "ältere Kopie", path: $model.oldPath)
-                Button { model.swap() } label: { Image(systemName: "arrow.left.arrow.right").frame(width: 20, height: 20) }
+                Button { model.swap() } label: { Glyph(.arrowLeftRight) }
+                    .buttonStyle(.icon)
                     .help("Seiten tauschen")
                 FolderPane(title: "NEU", subtitle: "aktuelle Kopie", path: $model.newPath)
             }
@@ -94,25 +98,25 @@ private struct ReconcilePicker: View {
                     ProgressView().controlSize(.small)
                     Text("Vergleiche …")
                     Elapsed(since: model.started)
-                    Button("Abbrechen") { model.cancel() }
+                    Button("Abbrechen") { model.cancel() }.buttonStyle(.app)
                 }
                 Button("Vergleichen") { model.compare() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canCompare)
             }
             if model.oldPath != nil, model.oldPath == model.newPath {
-                Text("ALT und NEU sind derselbe Ordner.").foregroundStyle(.orange)
+                Text("ALT und NEU sind derselbe Ordner.").foregroundStyle(Theme.warn)
             }
             if !model.recent.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Zuletzt verglichen").font(.headline)
+                    SectionHeader("Zuletzt verglichen").padding(.horizontal, -12)
                     ForEach(model.recent, id: \.self) { pair in
                         Button { model.use(pair) } label: {
                             HStack(spacing: 6) {
                                 Text(Paths.display(pair.first ?? "")).lineLimit(1).truncationMode(.head)
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                                Glyph(.arrowRight).foregroundStyle(.secondary)
                                 Text(Paths.display(pair.last ?? "")).lineLimit(1).truncationMode(.head)
                             }
                         }
@@ -124,6 +128,8 @@ private struct ReconcilePicker: View {
             Spacer()
         }
         .padding(28)
+        }
+        .background(Theme.bgPane)
     }
 }
 
@@ -140,9 +146,8 @@ private struct FolderPane: View {
                 Text(title).font(.headline)
                 Text("(\(subtitle))").foregroundStyle(.secondary)
             }
-            Image(systemName: path == nil ? "folder.badge.plus" : "folder.fill")
-                .font(.system(size: 38))
-                .foregroundStyle(Brand.accent)
+            Glyph(path == nil ? .folderPlus : .folder, size: 38, stroke: 1.5)
+                .foregroundStyle(Theme.folder)
             if let path {
                 Text(URL(fileURLWithPath: path).lastPathComponent).fontWeight(.medium).lineLimit(1)
                 Text(Paths.display(path)).font(.caption).foregroundStyle(.secondary)
@@ -151,13 +156,13 @@ private struct FolderPane: View {
                 Text("Ordner hierher ziehen").foregroundStyle(.secondary)
                 Text(" ").font(.caption)
             }
-            Button("Auswählen …") { choose() }
+            Button("Auswählen …") { choose() }.buttonStyle(.app)
         }
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: 210)
-        .background(RoundedRectangle(cornerRadius: 12).fill(hovering ? Brand.accent.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(hovering ? Brand.accent : Color(nsColor: .separatorColor), style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: [6, 4])))
+        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(hovering ? Theme.accentSoft : Theme.bgElev))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius)
+            .strokeBorder(hovering ? Theme.accent : Theme.border, style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: [6, 4])))
         .dropDestination(for: URL.self) { urls, _ in
             guard let u = urls.first, (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
             path = u.path
@@ -184,17 +189,18 @@ private struct ReconcileResult: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar.padding(.horizontal, 12).padding(.vertical, 8)
-            Divider()
+            TabStrip(tabs: [.init(id: "r", icon: .gitCompareArrows, title: "ALT → NEU")], active: "r")
+            topBar.padding(.horizontal, 10).frame(minHeight: 46)
+            Hairline()
             VStack(alignment: .leading, spacing: 8) {
                 summary
                 orderBanner
                 ReconcileError(model: model)
                 toolbar
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            Divider()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            Hairline()
             ReconcileTable(model: model)
                 .overlay {
                     if model.comparing {
@@ -204,22 +210,29 @@ private struct ReconcileResult: View {
                             Button("Abbrechen") { model.cancel() }
                         }
                         .padding(20)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(.regularMaterial))
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.bgElev))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
+                        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
                     } else if model.rows.isEmpty {
                         emptyState
                     }
                 }
             if !model.selection.isEmpty {
-                Divider()
-                ReconcileDetail(model: model).padding(12)
+                Hairline()
+                ReconcileDetail(model: model).padding(12).background(Theme.bgSidebar)
             }
-            Divider()
-            if let run = model.run, run.running {
-                ReconcileProgress(model: model, run: run).padding(12)
-            } else {
-                planBar.padding(10)
+            Hairline()
+            Group {
+                if let run = model.run, run.running {
+                    ReconcileProgress(model: model, run: run).padding(12)
+                } else {
+                    planBar.padding(.horizontal, 10).padding(.vertical, 8)
+                }
             }
+            .background(Theme.bg)
         }
+        .background(Theme.bgPane)
+        .buttonStyle(.app)
         .sheet(isPresented: $model.confirming) {
             ReconcileConfirmView(model: model)
         }
@@ -227,7 +240,8 @@ private struct ReconcileResult: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Button { model.backToStart() } label: { Label("Andere Ordner …", systemImage: "chevron.left") }
+            Button { model.backToStart() } label: { Label("Andere Ordner …", icon: .chevronLeft) }
+                .buttonStyle(.icon)
                 .disabled(model.applying)
             Spacer(minLength: 8)
             side("ALT", model.comparison?.old ?? model.oldPath, files: model.comparison?.oldFiles, bytes: model.comparison?.oldBytes,
@@ -235,13 +249,15 @@ private struct ReconcileResult: View {
             Button {
                 model.swap()
                 model.compare()
-            } label: { Image(systemName: "arrow.left.arrow.right") }
+            } label: { Glyph(.arrowLeftRight) }
+                .buttonStyle(.icon)
                 .help("Seiten tauschen und neu vergleichen")
                 .disabled(model.comparing || model.applying)
             side("NEU", model.comparison?.new ?? model.newPath, files: model.comparison?.newFiles, bytes: model.comparison?.newBytes,
                  last: model.comparison?.order.newLastMs)
             Spacer(minLength: 8)
-            Button { model.compare() } label: { Image(systemName: "arrow.clockwise") }
+            Button { model.compare() } label: { Glyph(.rotateCw) }
+                .buttonStyle(.icon)
                 .help("Neu vergleichen")
                 .disabled(!model.canCompare)
         }
@@ -269,16 +285,19 @@ private struct ReconcileResult: View {
             HStack(spacing: 8) {
                 switch root.status {
                 case .identical:
-                    Text("✅ ALT ist identisch mit NEU – kann ganz weg (\(Activity.bytes(root.oldBytes)))")
+                    Glyph(FolderState.identical.icon).foregroundStyle(FolderState.identical.color)
+                    Text("ALT ist identisch mit NEU – kann ganz weg (\(Activity.bytes(root.oldBytes)))")
                 case .deletable:
-                    Text("🚮 ALT kann ganz weg – NEU enthält alles, teils neuer (\(Activity.bytes(root.oldBytes)))")
+                    Glyph(FolderState.deletable.icon).foregroundStyle(FolderState.deletable.color)
+                    Text("ALT kann ganz weg – NEU enthält alles, teils neuer (\(Activity.bytes(root.oldBytes)))")
                 default:
-                    Text("🟧 ALT kann noch nicht ganz weg")
+                    Glyph(FolderState.check.icon).foregroundStyle(FolderState.check.color)
+                    Text("ALT kann noch nicht ganz weg")
                     Text("· \(ok) von \(tops.count) Ordnern können weg (\(Activity.bytes(c.deletableBytes))) · \(root.total.risky) offen")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.text3)
                 }
             }
-            .font(.headline)
+            .font(.system(size: 13, weight: .semibold))
         }
     }
 
@@ -288,7 +307,7 @@ private struct ReconcileResult: View {
            o.status == "contradicted" || (o.status == "unknown" && o.newerInOld > 0) {
             let changed = o.newerInNew + o.newerInOld
             HStack(alignment: .top, spacing: 10) {
-                Text("⚠️")
+                Glyph(.triangleAlert).foregroundStyle(Theme.warn)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(o.status == "contradicted"
                          ? "Reihenfolge fraglich: \(o.newerInOld) von \(changed) geänderten Dateien sind in ALT neuer. Ist ALT die aktuelle Kopie?"
@@ -307,18 +326,13 @@ private struct ReconcileResult: View {
             }
             .font(.callout)
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.15)))
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.warn.opacity(0.15)))
         }
     }
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Picker("", selection: $model.mode) {
-                ForEach(ReconcileModel.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 190)
+            Segmented(selection: $model.mode, options: ReconcileModel.Mode.allCases.map { ($0, $0.rawValue) })
             if let t = model.root?.total {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -332,25 +346,27 @@ private struct ReconcileResult: View {
             Menu {
                 Button("Alle aufklappen") { model.expandAll(true) }
                 Button("Alle zuklappen") { model.expandAll(false) }
-            } label: { Image(systemName: "list.bullet.indent") }
+            } label: { Glyph(.listTree).foregroundStyle(Theme.text2) }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("Ordner auf- oder zuklappen")
-            TextField("Suchen", text: $model.search)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 170)
+            SearchField(placeholder: "Suchen", text: $model.search, shortcut: nil)
+                .frame(width: 200)
         }
     }
 
     private func chip(_ s: FileState, _ n: Int) -> some View {
         let on = model.chip == s
         return Button { model.chip = on ? nil : s } label: {
-            Text("\(s.symbol) \(n)")
-                .monospacedDigit()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(on ? Brand.accent.opacity(0.25) : Color(nsColor: .quaternaryLabelColor).opacity(0.5)))
-                .overlay(Capsule().stroke(on ? Brand.accent : .clear))
+            HStack(spacing: 4) {
+                Glyph(s.icon, size: 12).foregroundStyle(s.color)
+                Text("\(n)").monospacedDigit().foregroundStyle(on ? Theme.text : Theme.text2)
+            }
+            .font(Theme.fontSmall)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusSm).fill(on ? Theme.accentSoft : Theme.bgSubtle))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusSm).strokeBorder(on ? Theme.accent : Theme.border))
         }
         .buttonStyle(.plain)
         .help(s.title + (on ? " – Filter aufheben" : " – nur diese zeigen"))
@@ -363,8 +379,8 @@ private struct ReconcileResult: View {
                 Text("Keine Treffer").foregroundStyle(.secondary)
             } else if model.mode == .open {
                 VStack(spacing: 6) {
-                    Label("Nichts offen – ALT enthält nichts, was in NEU fehlt", systemImage: "checkmark.circle")
-                        .foregroundStyle(.green)
+                    Label("Nichts offen – ALT enthält nichts, was in NEU fehlt", icon: .circleCheck)
+                        .foregroundStyle(Theme.ok)
                     Button("Alle zeigen") { model.mode = .all }.buttonStyle(.link)
                 }
             } else {
@@ -375,7 +391,7 @@ private struct ReconcileResult: View {
 
     private var planBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "list.bullet.clipboard").foregroundStyle(model.plan.isEmpty ? Color.secondary : Brand.accent)
+            Glyph(.clipboardList).foregroundStyle(model.plan.isEmpty ? Color.secondary : Theme.accent)
             Text(model.planSummary).foregroundStyle(model.plan.isEmpty ? .secondary : .primary)
             if !model.complete {
                 Text("· gleiche Dateien nicht aufgelistet (ältere alpinesync-Version)").font(.caption).foregroundStyle(.secondary)
@@ -389,7 +405,7 @@ private struct ReconcileResult: View {
                 .disabled(model.comparison == nil)
             Button("Plan leeren") { model.clearPlan() }.disabled(model.plan.isEmpty)
             Button("Ausführen …") { model.execute() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.appPrimary)
                 .disabled(model.plan.isEmpty || model.applying || model.comparing)
         }
     }
@@ -434,6 +450,7 @@ private struct ReconcileTable: View {
             model.toggleCopySelected()
             return .handled
         }
+        .themedTable(key: model.headerState(.copy).hashValue ^ model.headerState(.move).hashValue)
         .contextMenu(forSelectionType: Int.self) { ids in
             ReconcileActions(model: model, targets: ids.sorted().map { model.nodes[$0] }, menu: true)
         } primaryAction: { ids in
@@ -458,7 +475,7 @@ private struct ReconcileTable: View {
     @ViewBuilder
     private func size(_ present: Bool, _ b: Int64?, planned: Bool = false) -> some View {
         if present, let b, planned, b >= ReconcileModel.largeBytes {
-            Text(Activity.bytes(b)).fontWeight(.semibold).foregroundStyle(.orange).monospacedDigit()
+            Text(Activity.bytes(b)).fontWeight(.semibold).foregroundStyle(Theme.warn).monospacedDigit()
         } else {
             Text(present ? b.map { Activity.bytes($0) } ?? "" : "").foregroundStyle(.secondary).monospacedDigit()
         }
@@ -488,7 +505,7 @@ private struct CheckCell: View {
                     .disabled(model.applying)
                     .help(help(op))
                 if model.isChecked(column, node), let b = node.oldBytes, b >= ReconcileModel.largeBytes {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Glyph(.triangleAlert).foregroundStyle(Theme.warn)
                         .help("\(Activity.bytes(b)) – wirklich alles?")
                 }
             }
@@ -514,7 +531,7 @@ private struct NameCell: View {
             Color.clear.frame(width: CGFloat(max(node.depth, 0)) * 14, height: 1)
             if old && node.isDir && !node.children.isEmpty {
                 Button { model.toggle(node) } label: {
-                    Image(systemName: "chevron.right")
+                    Glyph(.chevronRight)
                         .font(.system(size: 9, weight: .bold))
                         .rotationEffect(.degrees(model.isExpanded(node) ? 90 : 0))
                         .frame(width: 12, height: 14)
@@ -526,8 +543,8 @@ private struct NameCell: View {
                 Color.clear.frame(width: 12, height: 1)
             }
             if present {
-                Image(systemName: node.isDir ? "folder.fill" : "doc")
-                    .foregroundStyle(node.isDir ? Brand.accent : .secondary)
+                Glyph(node.isDir ? .folder : .file)
+                    .foregroundStyle(node.isDir ? Theme.folder : Theme.text3)
                     .frame(width: 16)
                 Text(old ? node.name : node.nameNew)
                     .lineLimit(1)
@@ -553,7 +570,7 @@ private struct NameCell: View {
             }) {
                 // Same place: the name is enough; elsewhere the whole target.
                 Text("→ " + (to == node.path ? node.name : to))
-                    .foregroundStyle(Brand.accent).lineLimit(1).truncationMode(.head)
+                    .foregroundStyle(Theme.accent).lineLimit(1).truncationMode(.head)
             } else if let m = node.movedTo {
                 Text("→ \(m)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     .help("Verschoben nach \(m)")
@@ -571,7 +588,7 @@ private struct StateCell: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(node.symbol)
+            if let icon = node.icon { Glyph(icon).foregroundStyle(node.color) }
             if let s = model.runState(node), let run = model.run {
                 RunBadge(state: s.state, op: run.ops[s.index], fraction: run.fraction(s.index),
                          cloud: run.codes[s.index] == "cloud_unavailable" ? model.cloudName : nil)
@@ -579,7 +596,7 @@ private struct StateCell: View {
                 // Copy, move and replace show as checkboxes.
                 OpBadge(op: p.op)
             } else if model.covered(node) {
-                Text("mit Ordner").font(.caption).foregroundStyle(Brand.accent)
+                Text("mit Ordner").font(.caption).foregroundStyle(Theme.accent)
             } else if node.isDir && node.open > 0 && node.folderState != .onlyOld {
                 Text("\(node.open) offen").font(.caption).foregroundStyle(.secondary)
             }
@@ -616,17 +633,17 @@ private struct RunBadge: View {
                 }
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(Brand.accent)
+            .foregroundStyle(Theme.accent)
         case .done:
-            Text("✓ " + op.done).font(.caption.weight(.medium)).foregroundStyle(.green)
+            Text("✓ " + op.done).font(.caption.weight(.medium)).foregroundStyle(Theme.ok)
                 .help(op == .trashOld ? "Prüfsumme identisch – ALT liegt im Papierkorb" : "")
         case .skipped:
-            Text("übersprungen").font(.caption).foregroundStyle(.orange)
+            Text("übersprungen").font(.caption).foregroundStyle(Theme.warn)
         case .failed:
             if let cloud {
-                Text("\(cloud) liefert nicht").font(.caption.weight(.medium)).foregroundStyle(.red)
+                Text("\(cloud) liefert nicht").font(.caption.weight(.medium)).foregroundStyle(Theme.danger)
             } else {
-                Text("Fehler").font(.caption.weight(.medium)).foregroundStyle(.red)
+                Text("Fehler").font(.caption.weight(.medium)).foregroundStyle(Theme.danger)
             }
         case .cancelled:
             Text("abgebrochen").font(.caption).foregroundStyle(.secondary)
@@ -697,14 +714,14 @@ private struct ReconcileDetail: View {
                     SideBox(title: "ALT", present: n.inOld, size: n.oldBytes, ms: n.oldMs, lines: lines(n)?.old,
                             path: n.path, folder: n.isDir)
                     VStack(spacing: 4) {
-                        Text(n.symbol).font(.title)
+                        if let icon = n.icon { Glyph(icon, size: 26, stroke: 1.75).foregroundStyle(n.color) }
                         Text(n.stateTitle).font(.callout).multilineTextAlignment(.center)
                         // From ALT's side: lines only in ALT +, lines only in NEU −.
                         if let l = lines(n), let a = l.added, let r = l.removed, a + r > 0 {
                             Text("ALT: +\(r) / −\(a) Zeilen gegenüber NEU").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         }
                         if let p = model.plan[n.id] {
-                            Text("Plan: \(p.op.short)").font(.caption.weight(.medium)).foregroundStyle(Brand.accent)
+                            Text("Plan: \(p.op.short)").font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
                         }
                     }
                     .frame(width: 170)
@@ -775,8 +792,8 @@ private struct SideBox: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bgElev))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
     }
 
     private func row(_ k: String, _ v: String) -> some View {
@@ -806,9 +823,9 @@ private struct SizeText: View {
 
     var body: some View {
         if bytes >= ReconcileModel.largeBytes {
-            Label(Activity.bytes(bytes), systemImage: "exclamationmark.triangle.fill")
+            Label(Activity.bytes(bytes), icon: .triangleAlert)
                 .fontWeight(.semibold)
-                .foregroundStyle(.orange)
+                .foregroundStyle(Theme.warn)
                 .monospacedDigit()
         } else {
             Text(Activity.bytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
@@ -821,7 +838,7 @@ private struct OpBadge: View {
     let op: PlanOp
 
     var body: some View {
-        let color = op == .trashOld ? Color.red : Brand.accent
+        let color = op == .trashOld ? Theme.danger : Theme.accent
         Text(op.short)
             .font(.caption.weight(.medium))
             .foregroundStyle(color)
@@ -840,21 +857,21 @@ private struct PlanLine: View {
     var body: some View {
         HStack(spacing: 8) {
             OpBadge(op: row.item.op).frame(width: 84, alignment: .leading)
-            Image(systemName: row.item.dir ? "folder.fill" : "doc")
-                .foregroundStyle(row.item.dir ? Brand.accent : .secondary)
+            Glyph(row.item.dir ? .folder : .file)
+                .foregroundStyle(row.item.dir ? Theme.folder : Theme.text3)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.path).lineLimit(1).truncationMode(.middle)
                 if row.item.op == .trashOld {
                     Text("in den Papierkorb (ALT)" + (row.item.to != row.path ? " · Kopie in NEU: \(row.item.to)" : ""))
-                        .font(.caption).foregroundStyle(.red).lineLimit(1).truncationMode(.middle)
+                        .font(.caption).foregroundStyle(Theme.danger).lineLimit(1).truncationMode(.middle)
                 } else if row.item.to != row.path {
                     Text("→ \(row.item.to)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                 }
             }
             Spacer(minLength: 8)
             if cloud > 0 {
-                Label(Activity.bytes(cloud), systemImage: "icloud.and.arrow.down")
+                Label(Activity.bytes(cloud), icon: .cloudDownload)
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     .help("\(Activity.bytes(cloud)) davon liegen nur in der Cloud und werden erst geladen")
             }
@@ -878,7 +895,7 @@ private struct PlanOverview: View {
                 Text("nach Größe").foregroundStyle(.secondary)
                 Spacer()
                 if rows.contains(where: \.large) {
-                    Text("\(rows.filter(\.large).count) ab 1 GB").font(.caption).foregroundStyle(.orange)
+                    Text("\(rows.filter(\.large).count) ab 1 GB").font(.caption).foregroundStyle(Theme.warn)
                 }
             }
             .padding(12)
@@ -890,12 +907,12 @@ private struct PlanOverview: View {
                     HStack(spacing: 6) {
                         PlanLine(row: r, cloud: model.probe?.perNode[r.id] ?? 0)
                         Button { model.unplan([model.nodes[r.id]]) } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            Glyph(.circleX).foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Aus dem Plan nehmen")
                     }
-                    .listRowBackground(r.large ? Color.orange.opacity(0.08) : Color.clear)
+                    .listRowBackground(r.large ? Theme.warn.opacity(0.08) : Color.clear)
                 }
                 .listStyle(.plain)
             }
@@ -924,7 +941,7 @@ private struct CloudHint: View {
     var body: some View {
         let name = model.cloudName
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "icloud.slash").font(.title2).foregroundStyle(.red)
+            Glyph(.cloudOff).font(.title2).foregroundStyle(Theme.danger)
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(name) liefert die Dateien gerade nicht.").fontWeight(.semibold)
                 if let error {
@@ -948,7 +965,7 @@ private struct CloudHint: View {
         }
         .font(.callout)
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.1)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.danger.opacity(0.1)))
     }
 }
 
@@ -971,7 +988,7 @@ private struct ReconcileConfirmView: View {
                 }
                 if trash > 0 {
                     if total > 0 { Text("·") }
-                    Text("\(Activity.bytes(trash)) in ALT prüfen und löschen").foregroundStyle(.red)
+                    Text("\(Activity.bytes(trash)) in ALT prüfen und löschen").foregroundStyle(Theme.danger)
                 }
                 if let free, total > 0 { Text("· in NEU frei: \(Activity.bytes(free))").foregroundStyle(.secondary) }
             }
@@ -981,7 +998,7 @@ private struct ReconcileConfirmView: View {
                     Text("Prüfe \(model.cloudName) …").foregroundStyle(.secondary)
                 }
             } else if let p = model.probe, p.bytes > 0 {
-                Label("davon \(Activity.bytes(p.bytes)) aus der Cloud zu laden (\(files(p.files)))", systemImage: "icloud.and.arrow.down")
+                Label("davon \(Activity.bytes(p.bytes)) aus der Cloud zu laden (\(files(p.files)))", icon: .cloudDownload)
                     .foregroundStyle(.secondary)
             }
             if let p = model.probe, p.ok == false {
@@ -991,21 +1008,21 @@ private struct ReconcileConfirmView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let free, free < total {
                         Label("In NEU ist nicht genug Platz frei (\(Activity.bytes(free)) für \(Activity.bytes(total))).",
-                              systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                              icon: .octagonX).foregroundStyle(Theme.danger)
                     }
                     if total >= ReconcileModel.largeBytes {
                         Label("Das sind \(Activity.bytes(total)) – das kann lange dauern. Prüfe, ob wirklich alles nach NEU soll.",
-                              systemImage: "exclamationmark.triangle.fill")
+                              icon: .triangleAlert)
                     }
                     if model.oldInCloud {
                         Label(total == 0 ? "Dateien aus \(model.cloudName) werden für die Prüfung erst heruntergeladen."
-                              : "Dateien aus \(model.cloudName) werden dabei erst heruntergeladen.", systemImage: "icloud.and.arrow.down")
+                              : "Dateien aus \(model.cloudName) werden dabei erst heruntergeladen.", icon: .cloudDownload)
                     }
                 }
                 .font(.callout)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.warn.opacity(0.12)))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(rows.count > 5 ? "Die 5 größten" : "Aktionen").font(.headline)
@@ -1022,7 +1039,7 @@ private struct ReconcileConfirmView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("In den Papierkorb kommt:").fontWeight(.medium)
                 ForEach(model.planCounts, id: \.0) { op, _ in
-                    Text("\(op.short): \(op.trashes ?? "nichts")").foregroundStyle(op == .trashOld ? .red : .secondary)
+                    Text("\(op.short): \(op.trashes ?? "nichts")").foregroundStyle(op == .trashOld ? Theme.danger : .secondary)
                 }
             }
             .font(.callout)
@@ -1034,7 +1051,7 @@ private struct ReconcileConfirmView: View {
                 Button("Abbrechen", role: .cancel) { model.cancelConfirm() }.keyboardShortcut(.cancelAction)
                 if model.probe?.ok != false {
                     Button("Ausführen") { model.start() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.appPrimary)
                         .keyboardShortcut(.defaultAction)
                         .disabled(model.probing)
                 }
@@ -1064,10 +1081,9 @@ private struct ReconcileProgress: View {
                     Button("Wird abgebrochen …") {}.disabled(true).controlSize(.large)
                 } else {
                     Button(role: .destructive) { model.cancelRun() } label: {
-                        Label("Abbrechen", systemImage: "stop.fill")
+                        Label("Abbrechen", icon: .square)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
+                    .buttonStyle(.appDanger)
                     .controlSize(.large)
                     .help("Hält die laufende Aktion an und entfernt ihre halbe Kopie; fertige Aktionen bleiben")
                 }
@@ -1127,7 +1143,7 @@ private struct ReconcileReportView: View {
                  : "Plan ausgeführt")
                 .font(.title3.weight(.semibold))
             if let e = report.error {
-                Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Label(e, icon: .triangleAlert).foregroundStyle(Theme.warn)
             } else {
                 Text(counts).foregroundStyle(.secondary)
                 if report.wasCancelled {
@@ -1135,7 +1151,7 @@ private struct ReconcileReportView: View {
                           ? "Abgebrochen, bevor etwas fertig war – NEU ist unverändert."
                           : "Fertige Aktionen bleiben bestehen, sonst ist NEU unverändert."
                             + (report.cleanStop ? " Die abgebrochene Aktion hat keine halbe Kopie hinterlassen." : ""),
-                          systemImage: "stop.circle")
+                          icon: .circleStop)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1150,12 +1166,12 @@ private struct ReconcileReportView: View {
                                                      set: { if $0 { chosen.insert(o.id) } else { chosen.remove(o.id) } }))
                                 .labelsHidden()
                         }
-                        Image(systemName: symbol(r)).foregroundStyle(color(r))
+                        Glyph(symbol(r)).foregroundStyle(color(r))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(r.to.isEmpty || r.to == r.path || r.op == .trashOld ? r.path : "\(r.path) → \(r.to)")
                                 .lineLimit(1).truncationMode(.middle)
                             if let n = note(r) {
-                                Text(n).font(.caption).foregroundStyle(r.result == "done" ? .green : .secondary)
+                                Text(n).font(.caption).foregroundStyle(r.result == "done" ? Theme.ok : .secondary)
                                     .help(r.error ?? "")
                             }
                         }
@@ -1232,21 +1248,21 @@ private struct ReconcileReportView: View {
         }
     }
 
-    private func symbol(_ r: ApplyResult) -> String {
+    private func symbol(_ r: ApplyResult) -> Lucide {
         switch r.result {
-        case "done": return "checkmark.circle.fill"
-        case "skipped": return "forward.circle.fill"
-        case "cancelled": return "stop.circle.fill"
-        default: return "xmark.octagon.fill"
+        case "done": return .circleCheck
+        case "skipped": return .skipForward
+        case "cancelled": return .circleStop
+        default: return .octagonX
         }
     }
 
     private func color(_ r: ApplyResult) -> Color {
         switch r.result {
-        case "done": return .green
-        case "skipped": return .orange
-        case "cancelled": return .secondary
-        default: return .red
+        case "done": return Theme.ok
+        case "skipped": return Theme.warn
+        case "cancelled": return Theme.text3
+        default: return Theme.danger
         }
     }
 }

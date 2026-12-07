@@ -206,6 +206,9 @@ struct SetupView: View {
             steps.padding(24)
         }
         .frame(width: 520)
+        .font(Theme.font)
+        .background(Theme.bgPane)
+        .buttonStyle(.app)
     }
 
     private var steps: some View {
@@ -216,7 +219,7 @@ struct SetupView: View {
             case .done: done
             }
             if let e = setup.error {
-                Text(e).foregroundStyle(.red).font(.callout)
+                Text(e).foregroundStyle(Theme.danger).font(.callout)
             }
         }
     }
@@ -233,7 +236,7 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Welches Verzeichnis soll mit dem anderen Mac synchronisiert werden?")
             HStack {
-                Image(systemName: "folder")
+                Glyph(.folder)
                 Text(Paths.display(setup.root.path)).textSelection(.enabled)
                 Spacer()
                 Button("Ändern …") { setup.chooseFolder() }
@@ -241,7 +244,7 @@ struct SetupView: View {
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             if let w = SetupModel.rootWarning(setup.root) {
-                Label(w, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
+                Label(w, icon: .triangleAlert).foregroundStyle(Theme.warn).font(.callout)
             }
             TextField("Name dieses Macs", text: $setup.name)
             HStack {
@@ -299,14 +302,14 @@ struct SetupView: View {
             .frame(maxWidth: .infinity)
         case .failed(let m):
             VStack(alignment: .leading, spacing: 8) {
-                Label(m, systemImage: "xmark.octagon").foregroundStyle(.red)
+                Label(m, icon: .octagonX).foregroundStyle(Theme.danger)
                 Text("Beide Macs im selben WLAN? Ist der andere Mac wach?").font(.callout).foregroundStyle(.secondary)
                 Button("Erneut versuchen") { setup.cancelPairing() }
             }
         case .idle:
             VStack(alignment: .leading, spacing: 12) {
                 if let p = setup.pairedWith {
-                    Label("Bereits gekoppelt mit \(p)", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    Label("Bereits gekoppelt mit \(p)", icon: .circleCheck).foregroundStyle(Theme.ok)
                 }
                 Text("Starte Alpine Sync auch auf dem anderen Mac. Ein Mac wartet und zeigt einen Code, der andere verbindet sich.")
                 GroupBox("Wartende Macs im Netzwerk") {
@@ -316,7 +319,7 @@ struct SetupView: View {
                     } else {
                         ForEach(setup.candidates) { c in
                             HStack {
-                                Image(systemName: "laptopcomputer")
+                                Glyph(.laptop)
                                 Text(c.name)
                                 Spacer()
                                 Button("Verbinden …") { setup.enterCode(for: c) }
@@ -338,8 +341,8 @@ struct SetupView: View {
 
     private var done: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(setup.pairedWith.map { "Gekoppelt mit \($0)" } ?? "Eingerichtet", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green).font(.title3)
+            Label(setup.pairedWith.map { "Gekoppelt mit \($0)" } ?? "Eingerichtet", icon: .circleCheck)
+                .foregroundStyle(Theme.ok).font(.title3)
             Text("Alpine Sync synchronisiert \(Paths.display(setup.root.path)) im Hintergrund. Das Symbol in der Menüleiste zeigt den Zustand.")
             Toggle("Bei Anmeldung automatisch starten", isOn: $launchAtLogin)
             Text("macOS fragt beim ersten Verbinden, ob Alpine Sync auf das lokale Netzwerk zugreifen darf – bitte „Erlauben“.")
@@ -367,9 +370,11 @@ final class SetupWindow: NSObject, NSWindowDelegate {
             return
         }
         let m = SetupModel(step: step)
-        let w = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: m).tint(Brand.accent)))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: m).tint(Theme.accent)))
         w.title = Paths.windowTitle("Alpine Sync")
         w.styleMask = [.titled, .closable]
+        w.titlebarAppearsTransparent = true
+        w.backgroundColor = ThemeNS.bg
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.center()

@@ -27,6 +27,29 @@ enum FileState: String, Decodable, CaseIterable, Sendable {
         }
     }
 
+    /// The app shows a Lucide icon in the state's colour instead of the emoji.
+    var icon: Lucide {
+        switch self {
+        case .same: return .circleCheck
+        case .updated: return .arrowUp
+        case .moved: return .arrowLeftRight
+        case .oldNewer: return .triangleAlert
+        case .unclear: return .circleQuestionMark
+        case .onlyOld: return .circleDot
+        case .onlyNew: return .plus
+        case .unreadable: return .octagonX
+        }
+    }
+
+    @MainActor var color: Color {
+        switch self {
+        case .same: return Theme.ok
+        case .updated, .moved, .onlyNew: return Theme.accent
+        case .oldNewer, .unclear: return Theme.warn
+        case .onlyOld, .unreadable: return Theme.danger
+        }
+    }
+
     var title: String {
         switch self {
         case .same: return "gleich"
@@ -62,6 +85,26 @@ enum FolderState: String, Decodable, Sendable {
         case .onlyOld: return "🟥"
         case .onlyNew: return "➕"
         case .unreadable: return "❌"
+        }
+    }
+
+    var icon: Lucide {
+        switch self {
+        case .identical: return .circleCheck
+        case .deletable: return .trash2
+        case .check: return .triangleAlert
+        case .onlyOld: return .circleDot
+        case .onlyNew: return .plus
+        case .unreadable: return .octagonX
+        }
+    }
+
+    @MainActor var color: Color {
+        switch self {
+        case .identical, .deletable: return Theme.ok
+        case .check: return Theme.warn
+        case .onlyNew: return Theme.accent
+        case .onlyOld, .unreadable: return Theme.danger
         }
     }
 
@@ -193,6 +236,8 @@ struct RNode: Identifiable, Sendable {
 
     var isDir: Bool { folder != nil }
     var symbol: String { fileState?.symbol ?? folderState?.symbol ?? "" }
+    var icon: Lucide? { fileState?.icon ?? folderState?.icon }
+    @MainActor var color: Color { fileState?.color ?? folderState?.color ?? Theme.text3 }
     var stateTitle: String { fileState?.title ?? folderState?.title ?? "" }
 }
 
@@ -1445,42 +1490,25 @@ final class ReconcileModel: ObservableObject {
 
 // MARK: - window
 
-/// The folder reconcile window.
+/// Holder of the folder reconcile's model; the view lives in the main window.
 @MainActor
-final class ReconcileWindow: NSObject, NSWindowDelegate {
+final class ReconcileWindow: NSObject, ObservableObject {
     static let shared = ReconcileWindow()
-    private var window: NSWindow?
-    private(set) var model: ReconcileModel?
+    @Published private(set) var model: ReconcileModel?
 
     /// With both folders given, the comparison starts right away.
     func show(old: String? = nil, new: String? = nil) {
+        let first = model == nil
         let m = model ?? ReconcileModel()
         if let old { m.oldPath = old }
         if let new { m.newPath = new }
         if old != nil && new != nil { m.compare() }
-        if let w = window {
-            w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        let host = NSHostingController(rootView: ReconcileView(model: m).tint(Brand.accent))
-        host.sizingOptions = [.minSize] // keep the window size below, not the minimum
-        let w = NSWindow(contentViewController: host)
-        w.title = Paths.windowTitle("Alpine Sync – Ordnerabgleich")
-        w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-        w.setContentSize(NSSize(width: 1180, height: 720))
-        w.isReleasedWhenClosed = false
-        w.delegate = self
-        let snapshot = Env.value("SNAPSHOT")
-        if snapshot == nil { w.setFrameAutosaveName("AlpineSyncReconcile") }
-        w.center()
         model = m
-        window = w
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        Workbench.shared.show(.reconcile)
+        guard first, let w = Workbench.shared.window else { return }
         // Screenshots (see ManagerWindow): after the comparison has loaded, or
         // of the start screen when not both folders are given.
-        if let snapshot {
+        if let snapshot = Env.value("SNAPSHOT") {
             let env = ProcessInfo.processInfo.environment
             // ALPINESYNC_RECONCILE_DELAY="4,9": one shot per delay (name-4.png, name-9.png).
             let delays = (env["ALPINESYNC_RECONCILE_DELAY"] ?? "").split(separator: ",").compactMap { Double($0) }
@@ -1547,10 +1575,10 @@ final class ReconcileWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
+    /// The main window closes: stop what still runs.
+    func close() {
         model?.cancel()
         model?.cancelRun()
         model = nil
-        window = nil
     }
 }

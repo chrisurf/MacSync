@@ -972,7 +972,8 @@ private struct SideHeader: View {
                 Text(label)
                     .font(.caption.weight(.bold))
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.18)))
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Theme.bgSubtle))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border))
                 Text(meta.name)
                     .font(.headline)
                     .foregroundStyle(meta.exists ? .primary : .secondary)
@@ -982,12 +983,12 @@ private struct SideHeader: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.8)))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Theme.accent))
                 }
                 Spacer(minLength: 0)
                 if let url = meta.url {
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
-                        .buttonStyle(.borderless)
+                    Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Glyph(.externalLink) }
+                        .buttonStyle(.icon)
                         .help("Im Finder zeigen")
                 }
             }
@@ -1095,7 +1096,7 @@ private struct TextCompareView: View {
                         .foregroundStyle(.secondary)
                 } else if d.hunkCount == 0 {
                     Label(model.ignoreWhitespace ? "Keine Unterschiede (Leerzeichen ignoriert)" : "Keine Unterschiede",
-                          systemImage: "checkmark.circle")
+                          icon: .circleCheck)
                         .foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 4) {
@@ -1111,10 +1112,10 @@ private struct TextCompareView: View {
                 }
             }
             HStack(spacing: 2) {
-                Button { model.previous() } label: { Image(systemName: "arrow.up") }
+                Button { model.previous() } label: { Glyph(.arrowUp) }
                     .help("Vorige Änderung (⌥↑ oder ⇧F7)")
                     .keyboardShortcut(.upArrow, modifiers: .option)
-                Button { model.next() } label: { Image(systemName: "arrow.down") }
+                Button { model.next() } label: { Glyph(.arrowDown) }
                     .help("Nächste Änderung (⌥↓ oder F7)")
                     .keyboardShortcut(.downArrow, modifiers: .option)
             }
@@ -1141,7 +1142,7 @@ private struct TextCompareView: View {
 private struct MissingPane: View {
     var body: some View {
         VStack(spacing: 6) {
-            Image(systemName: "doc.badge.ellipsis").font(.system(size: 34)).foregroundStyle(.tertiary)
+            Glyph(.fileSearch).font(.system(size: 34)).foregroundStyle(.tertiary)
             Text("Nicht vorhanden").font(.title3).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1197,7 +1198,7 @@ private struct Checkerboard: View {
                 }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Theme.bgElev)
     }
 }
 
@@ -1360,8 +1361,16 @@ struct FileCompareRoot: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            TitleBar {
+                TitleBrand(subtitle: "Vergleich")
+            } center: {
+                Text(new.exists ? new.name : old.name).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text2)
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 360).allowsHitTesting(false)
+            } trailing: {
+                EmptyView()
+            }
             CompareHeader(old: old, new: new)
-            Divider()
+            Hairline()
             switch content {
             case .text(let m):
                 TextCompareView(model: m)
@@ -1374,7 +1383,10 @@ struct FileCompareRoot: View {
             }
         }
         .frame(minWidth: 760, minHeight: 420)
-        .tint(Brand.accent)
+        .font(Theme.font)
+        .background(Theme.bgPane)
+        .ignoresSafeArea(.container, edges: .top)
+        .tint(Theme.accent)
     }
 }
 
@@ -1414,6 +1426,7 @@ final class FileCompareWindow: NSObject, NSWindowDelegate {
         let w = NSWindow(contentViewController: NSHostingController(rootView: root))
         w.title = Paths.windowTitle("Alpine Sync – Vergleich: \(title)")
         w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
+        Chrome.apply(w)
         w.setContentSize(NSSize(width: 1200, height: 720))
         w.isReleasedWhenClosed = false
         w.delegate = self

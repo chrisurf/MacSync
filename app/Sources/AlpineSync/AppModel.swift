@@ -249,6 +249,15 @@ final class AppModel: ObservableObject {
         if isConfigured, let i = args.firstIndex(of: "--conflicts") {
             ConflictsWindow.shared.show(select: args.indices.contains(i + 1) ? Int64(args[i + 1]) : nil)
         }
+        // `open -a "Alpine Sync" --args --settings` opens the settings.
+        if args.contains("--settings") {
+            Workbench.shared.show(.settings)
+            if let snapshot = Env.value("SNAPSHOT") { Workbench.shared.snapshot(to: snapshot, after: 2) }
+        }
+        // Screenshots only: the menu of the menu bar icon in a window of its own.
+        if args.contains("--menu"), let snapshot = Env.value("SNAPSHOT") {
+            MenuPanel.snapshot(to: snapshot)
+        }
         // ALPINESYNC_RECONCILE="ALT|NEU" opens the folder reconcile and compares
         // (screenshots with ALPINESYNC_SNAPSHOT, see ReconcileWindow).
         if let r = Env.value("RECONCILE") {
