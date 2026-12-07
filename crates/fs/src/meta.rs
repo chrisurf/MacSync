@@ -72,14 +72,19 @@ pub fn set_mode(path: &Path, kind: Kind, mode: u32) -> io::Result<()> {
 }
 
 pub fn set_mtime(path: &Path, kind: Kind, mtime_ns: i64) -> io::Result<()> {
-    let t = filetime::FileTime::from_unix_time(
-        mtime_ns.div_euclid(1_000_000_000),
-        mtime_ns.rem_euclid(1_000_000_000) as u32,
-    );
-    if kind == Kind::Symlink {
-        filetime::set_symlink_file_times(path, t, t)
+    let t = if mtime_ns >= 0 {
+        std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns as u64)
     } else {
-        filetime::set_file_mtime(path, t)
+        std::time::UNIX_EPOCH - std::time::Duration::from_nanos(mtime_ns.unsigned_abs())
+    };
+    if kind == Kind::Symlink {
+        // The link itself, not its target (`lutimes`).
+        let times = fs::FileTimes::new().set_accessed(t).set_modified(t);
+        fs::set_times_nofollow(path, times)
+    } else {
+        // `File::set_times` needs an open handle; read-only files (e.g. Git
+        // objects) still allow it for the owner.
+        fs::set_times(path, fs::FileTimes::new().set_modified(t))
     }
 }
 

@@ -2,7 +2,6 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use filetime::{set_file_mtime, FileTime};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use macsync_dupes::{apply, apply_with, compare, Done, Event, Options, Outcome, Plan, State, Summary, Trash};
@@ -14,7 +13,7 @@ fn put(root: &Path, rel: &str, body: &str, day: i64) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, body).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(T0 + day * DAY, 0)).unwrap();
+    set_mtime(&p, T0 + day * DAY);
 }
 
 fn mtime(p: &Path) -> i64 {
@@ -68,7 +67,7 @@ fn copy_dir_copies_the_whole_tree() {
     let d = dirs();
     put(d.old.path(), "exp/a.txt", "a", 1);
     put(d.old.path(), "exp/sub/b.txt", "bb", 2);
-    set_file_mtime(d.old.path().join("exp"), FileTime::from_unix_time(T0, 0)).unwrap();
+    set_mtime(d.old.path().join("exp"), T0);
     let (out, s) = run(&d, r#"{"actions":[{"op":"copy","kind":"dir","path":"exp"}]}"#);
     assert_eq!(out[0].result, Done::Done, "{:?}", out[0].error);
     assert_eq!(s.bytes, 3);
@@ -402,4 +401,10 @@ fn trash_old_names_a_differing_git_history() {
     assert_eq!(out[0].result, Done::Skipped);
     assert!(out[0].error.as_deref().unwrap().starts_with("repo/.git differs in NEU: ALT may have commits"), "{out:?}");
     assert!(d.old.path().join("repo/.git/HEAD").exists());
+}
+
+/// Set a file's modification time (seconds since the epoch).
+fn set_mtime(p: impl AsRef<std::path::Path>, secs: i64) {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64);
+    std::fs::set_times(p, std::fs::FileTimes::new().set_modified(t)).unwrap();
 }

@@ -136,6 +136,18 @@ mit 0.5 verbinden sich nicht miteinander.
   „Fortsetzen“ statt „anderer Mac nicht erreichbar“ – ein pausierter Mac
   fragt den anderen nicht ab
 
+### Abhängigkeiten
+- Alle Crates aktualisiert (statt der Dependabot-PRs #9, #10, #15): u. a.
+  rusqlite 0.41 mit SQLite 3.54.1 (behebt RUSTSEC-2026-0459, nicht
+  initialisierter Speicher bei fremder `-wal`-Datei), sysinfo 0.40, snow
+  0.10.3 mit curve25519-dalek 5.1; `pin-project-lite` 0.2.17 war gezogen
+  (yanked). `filetime` entfällt, Zeitstempel setzt jetzt die Standardbibliothek
+- RUSTSEC-2026-0620 (curve25519-dalek 4.1.3 über spake2) in `deny.toml`
+  begründet ausgenommen: betrifft nur das AVX-512-Backend, das 4.x nur mit
+  Nightly-Compiler baut
+- Dependabot-Versions-PRs abgeschaltet (`open-pull-requests-limit: 0`);
+  Updates kommen gebündelt mit `make update-deps`
+
 ### Behoben
 - Commit auf einem Mac, während auf dem anderen etwas gestaged war (ein
   Editor oder Plugin staged Dateien, die ein zweites Sync-Werkzeug schon

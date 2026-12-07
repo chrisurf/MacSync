@@ -12,6 +12,7 @@ yanked = "deny"
 unmaintained = "workspace"
 ignore = [
   # Format: { id = "RUSTSEC-YYYY-NNNN", reason = "why this does not affect us" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via spake2 0.4, no stable successor yet): only the AVX-512 backend is affected, which 4.x compiles only with cfg(nightly); MacSync builds with the pinned stable toolchain, for arm64. Remove once spake2 moves to curve25519-dalek 5" },
 ]
 
 [licenses]

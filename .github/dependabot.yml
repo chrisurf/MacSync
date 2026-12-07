@@ -1,4 +1,9 @@
-# Automatic dependency update pull requests.
+# Automatic dependency update pull requests – SWITCHED OFF.
+# `open-pull-requests-limit: 0` stops Dependabot from opening version update
+# PRs (GitHub's documented way to pause it; the rest stays as it was). To turn
+# it back on, set the limits to 10 / 5 again. Updates now come by hand:
+# `make update-deps`, checked by the weekly "Dependencies" workflow.
+#
 # - Rust crates (Cargo.toml / Cargo.lock): weekly, minor+patch grouped into one
 #   PR; major versions arrive as separate PRs so breaking changes stay visible.
 # - GitHub Actions used by the workflows: weekly, grouped.
@@ -14,7 +19,7 @@ updates:
       day: monday
       time: "06:00"
       timezone: Europe/Zurich
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0   # off (was 10)
     commit-message:
       prefix: "deps"
     labels: [dependencies, rust]
@@ -29,6 +34,7 @@ updates:
       day: monday
       time: "06:00"
       timezone: Europe/Zurich
+    open-pull-requests-limit: 0   # off (was the default 5)
     commit-message:
       prefix: "ci"
     labels: [dependencies, ci]

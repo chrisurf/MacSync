@@ -14,12 +14,13 @@ Sicherheitsmeldungen schnell und kontrolliert einspielen.
 
 ## Automatisch (GitHub)
 
-1. **Dependabot** (`.github/dependabot.yml`): jeden Montag
-   * ein gesammelter PR mit allen Minor-/Patch-Updates der Crates,
-   * je ein eigener PR pro Major-Update (Breaking Changes bleiben sichtbar),
-   * ein gesammelter PR für die GitHub Actions.
-   Jeder PR durchläuft die CI (Lint, Tests, E2E auf Linux und macOS) – grün
-   heisst: kann gemergt werden.
+1. **Dependabot** (`.github/dependabot.yml`): **abgeschaltet**
+   (`open-pull-requests-limit: 0`), seit 0.5.0. Updates kommen von Hand
+   (`make update-deps`, siehe unten) gebündelt in den Feature-Branch, statt
+   als einzelne PRs gegen `main`, die mit dem Branch auseinanderlaufen.
+   Wieder einschalten: Limits auf 10 (Crates) bzw. 5 (Actions) setzen – dann
+   jeden Montag ein gesammelter Minor-/Patch-PR, je ein PR pro Major-Update
+   und einer für die GitHub Actions.
 2. **Workflow „Dependencies“** (`.github/workflows/deps.yml`): montags und bei
    jeder Änderung an `Cargo.toml`/`Cargo.lock`/`deny.toml`/`rust-toolchain.toml`
    * `cargo deny check` (RustSec-Datenbank, Lizenzen, Quellen) – **schlägt

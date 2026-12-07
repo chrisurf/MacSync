@@ -9,7 +9,6 @@ publish.workspace = true
 macsync-core.workspace = true
 blake3.workspace = true
 xattr.workspace = true
-filetime.workspace = true
 reflink-copy.workspace = true
 globset.workspace = true
 libc.workspace = true
