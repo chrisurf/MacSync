@@ -761,6 +761,7 @@ fn health(shared: &Shared) {
 }
 
 /// Resident memory (bytes) and thread count of this process.
+#[cfg(target_os = "macos")]
 fn process_resources() -> (u64, i32) {
     let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
@@ -778,6 +779,12 @@ fn process_resources() -> (u64, i32) {
     } else {
         (0, 0)
     }
+}
+
+/// Elsewhere (CI on Linux) not measured.
+#[cfg(not(target_os = "macos"))]
+fn process_resources() -> (u64, i32) {
+    (0, 0)
 }
 
 fn scheduler(node: Arc<Node>, shared: Arc<Shared>) {
