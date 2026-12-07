@@ -198,9 +198,9 @@ fn unique(p: PathBuf) -> PathBuf {
 
 /// True if the volume holding `dir` treats `A` and `a` as the same name.
 pub fn is_case_insensitive(dir: &Path) -> io::Result<bool> {
-    let probe = dir.join(format!(".macsync-CaseProbe-{}", std::process::id()));
+    let probe = dir.join(format!(".alpinesync-CaseProbe-{}", std::process::id()));
     write_new(&probe, b"")?;
-    let lower = dir.join(format!(".macsync-caseprobe-{}", std::process::id()));
+    let lower = dir.join(format!(".alpinesync-caseprobe-{}", std::process::id()));
     let insensitive = fs::symlink_metadata(&lower).is_ok();
     let _ = fs::remove_file(&probe);
     Ok(insensitive)

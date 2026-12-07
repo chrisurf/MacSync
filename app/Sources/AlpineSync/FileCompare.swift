@@ -83,30 +83,30 @@ enum FileCompare {
     }
 
     /// Test and screenshot hook, called once at launch:
-    /// MACSYNC_COMPARE="OLD|NEW" (one side may be empty) opens the window,
-    /// MACSYNC_SNAPSHOT=/path.png renders it. For screenshots also:
-    /// MACSYNC_COMPARE_MODE=inline, MACSYNC_COMPARE_NEXT=n (jump n changes),
-    /// MACSYNC_COMPARE_FOLD=0, MACSYNC_COMPARE_WS=1, MACSYNC_COMPARE_DARK=1/0.
+    /// ALPINESYNC_COMPARE="OLD|NEW" (one side may be empty) opens the window,
+    /// ALPINESYNC_SNAPSHOT=/path.png renders it. For screenshots also:
+    /// ALPINESYNC_COMPARE_MODE=inline, ALPINESYNC_COMPARE_NEXT=n (jump n changes),
+    /// ALPINESYNC_COMPARE_FOLD=0, ALPINESYNC_COMPARE_WS=1, ALPINESYNC_COMPARE_DARK=1/0.
     @MainActor
     static func launchHookIfRequested() {
         let env = ProcessInfo.processInfo.environment
-        guard let spec = env["MACSYNC_COMPARE"] else { return }
+        guard let spec = env["ALPINESYNC_COMPARE"] else { return }
         let parts = spec.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         let url = { (s: String?) -> URL? in s.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } }
         let old = url(parts.first), new = url(parts.count > 1 ? parts[1] : nil)
-        if let dark = env["MACSYNC_COMPARE_DARK"] { NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua) }
-        if let m = env["MACSYNC_COMPARE_MODE"] { UserDefaults.standard.set(m == "inline" ? "inline" : "side", forKey: TextCompareModel.modeKey) }
+        if let dark = env["ALPINESYNC_COMPARE_DARK"] { NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua) }
+        if let m = env["ALPINESYNC_COMPARE_MODE"] { UserDefaults.standard.set(m == "inline" ? "inline" : "side", forKey: TextCompareModel.modeKey) }
         let win = FileCompareWindow.shared
         win.show(old: old, new: new, title: (new ?? old)?.lastPathComponent ?? "Vergleich")
         if let m = win.textModel {
-            if env["MACSYNC_COMPARE_FOLD"] == "0" { m.foldUnchanged = false }
-            if env["MACSYNC_COMPARE_WS"] == "1" { m.ignoreWhitespace = true }
+            if env["ALPINESYNC_COMPARE_FOLD"] == "0" { m.foldUnchanged = false }
+            if env["ALPINESYNC_COMPARE_WS"] == "1" { m.ignoreWhitespace = true }
         }
-        let jumps = Int(env["MACSYNC_COMPARE_NEXT"] ?? "") ?? 0
+        let jumps = Int(env["ALPINESYNC_COMPARE_NEXT"] ?? "") ?? 0
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             for _ in 0..<jumps { win.textModel?.next() }
         }
-        if let path = env["MACSYNC_SNAPSHOT"] {
+        if let path = env["ALPINESYNC_SNAPSHOT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
                 guard let frame = win.window?.contentView?.superview else { return }
                 ManagerWindow.snapshot(frame, to: URL(fileURLWithPath: path))
@@ -392,7 +392,7 @@ final class TextCompareModel: ObservableObject {
                 return (d, Date().timeIntervalSince(t0))
             }.value
             guard gen == generation else { return }
-            if ProcessInfo.processInfo.environment["MACSYNC_COMPARE"] != nil, let d = result.0 {
+            if Env.value("COMPARE") != nil, let d = result.0 {
                 FileHandle.standardError.write(Data(String(format: "FileCompare: %d/%d lines, %d hunks, diff %.0f ms\n",
                                                            d.old.count, d.new.count, d.hunkCount, result.1 * 1000).utf8))
             }
@@ -1374,6 +1374,7 @@ struct FileCompareRoot: View {
             }
         }
         .frame(minWidth: 760, minHeight: 420)
+        .tint(Brand.accent)
     }
 }
 
@@ -1405,18 +1406,18 @@ final class FileCompareWindow: NSObject, NSWindowDelegate {
         let root = FileCompareRoot(old: oldMeta, new: newMeta, content: content)
         if let w = window, let host = w.contentViewController as? NSHostingController<FileCompareRoot> {
             host.rootView = root
-            w.title = "MacSync – Vergleich: \(title)"
+            w.title = Paths.windowTitle("Alpine Sync – Vergleich: \(title)")
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         let w = NSWindow(contentViewController: NSHostingController(rootView: root))
-        w.title = "MacSync – Vergleich: \(title)"
+        w.title = Paths.windowTitle("Alpine Sync – Vergleich: \(title)")
         w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         w.setContentSize(NSSize(width: 1200, height: 720))
         w.isReleasedWhenClosed = false
         w.delegate = self
-        if ProcessInfo.processInfo.environment["MACSYNC_SNAPSHOT"] == nil { w.setFrameAutosaveName("MacSyncFileCompare") }
+        if Env.value("SNAPSHOT") == nil { w.setFrameAutosaveName("AlpineSyncFileCompare") }
         w.center()
         window = w
         w.makeKeyAndOrderFront(nil)

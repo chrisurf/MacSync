@@ -1,4 +1,4 @@
-//! `macsync` – command line interface.
+//! `alpinesync` – command line interface.
 //!
 //! Mutating commands talk to a running daemon over its control socket; if no
 //! daemon runs they are executed directly. Read-only commands read the
@@ -22,10 +22,10 @@ use serde_json::{json, Value};
 
 /// Package version plus the Git commit the binary was built from.
 const VERSION: &str =
-    concat!(env!("CARGO_PKG_VERSION"), " (", env!("MACSYNC_GIT"), ", ", env!("MACSYNC_GIT_DATE"), ")");
+    concat!(env!("CARGO_PKG_VERSION"), " (", env!("ALPINESYNC_GIT"), ", ", env!("ALPINESYNC_GIT_DATE"), ")");
 
 #[derive(Parser)]
-#[command(name = "macsync", version = VERSION, about = "Git-aware LAN synchronisation between two Macs")]
+#[command(name = "alpinesync", version = VERSION, about = "Git-aware LAN synchronisation between two Macs")]
 struct Cli {
     /// Configuration file (default: ~/.config/macsync/config.toml or $MACSYNC_CONFIG).
     #[arg(long, global = true)]
@@ -103,6 +103,39 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Diagnosis: events of both Macs on one time line (scans, transfers,
+    /// slow requests, waits for the index, connections). Without a running
+    /// daemon only this Mac's log files.
+    Diag {
+        /// How far back, in minutes.
+        #[arg(long, default_value_t = 60)]
+        minutes: i64,
+        /// Only this Mac.
+        #[arg(long)]
+        local: bool,
+        /// Raw JSON (both Macs, events as recorded).
+        #[arg(long)]
+        json: bool,
+        /// Write to this file instead of printing.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Overwrite: this Mac's state of a folder or file replaces the other
+    /// Mac's (`--from-peer`: the other way round). Replaced versions go to
+    /// the Alpine Sync trash of the Mac that changes. Needs the running daemon.
+    Overwrite {
+        /// Path relative to the sync root, e.g. `chrisurf/macmailbox/src`.
+        path: String,
+        /// Take the other Mac's state instead.
+        #[arg(long)]
+        from_peer: bool,
+    },
+    /// Synchronise this folder or file next, ahead of the rest (needs the
+    /// running daemon).
+    First {
+        /// Path relative to the sync root, e.g. `chrisurf/macmailbox`.
+        path: String,
+    },
     /// Synchronise now.
     Sync {
         units: Vec<String>,
@@ -155,9 +188,11 @@ enum Cmd {
     Pause { unit: Option<String> },
     /// Resume synchronisation.
     Resume { unit: Option<String> },
-    /// Direction preference for a unit: local ("this Mac wins"), remote or none.
+    /// Direction preference for a unit: local ("this Mac wins"), remote, newer
+    /// (the version changed last wins) or none.
     Prefer { unit: String, side: String },
-    /// Trash with previous versions (copy-on-write, kept 14 days).
+    /// Trash with previous versions (kept `trash_retention_days`, at most
+    /// `trash_max_gb`, whichever comes first).
     Trash {
         #[command(subcommand)]
         cmd: TrashCmd,
@@ -220,12 +255,28 @@ enum PairCmd {
         /// JSON lines: {"event":"code",…} then {"event":"paired",…}.
         #[arg(long)]
         json: bool,
+        /// Do not store the pairing yet: print {"event":"verify",…} with the
+        /// fingerprint and wait for `alpinesync pair confirm`.
+        #[arg(long)]
+        confirm: bool,
     },
-    /// Pair with a listening Mac.
+    /// Pair with a listening Mac. The code is read from ALPINESYNC_PAIR_CODE or
+    /// stdin (an argument is visible to other processes).
     Connect {
         /// host or host:port of the listening Mac.
         addr: String,
-        code: String,
+        /// Deprecated: visible in `ps`; use ALPINESYNC_PAIR_CODE or stdin.
+        code: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Store (or with --reject discard) a pairing made with --confirm after
+    /// comparing the fingerprint on both Macs.
+    Confirm {
+        #[arg(long)]
+        reject: bool,
         #[arg(long)]
         json: bool,
     },
@@ -234,6 +285,8 @@ enum PairCmd {
 #[derive(Subcommand)]
 enum TrashCmd {
     List,
+    /// Remove every previous version now.
+    Empty,
 }
 
 #[derive(Subcommand)]
@@ -255,8 +308,9 @@ fn main() {
         (Cmd::Daemon, _) => "info",
         _ => "warn",
     };
-    let filter = tracing_subscriber::EnvFilter::try_from_env("MACSYNC_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
+    let filter = macsync_fs::env_string("LOG")
+        .and_then(|f| tracing_subscriber::EnvFilter::try_new(f).ok())
+        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new(default));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     if let Err(e) = run(cli) {
         eprintln!("error: {e:#}");
@@ -448,7 +502,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Daemon => {
             let node = Node::open(cfg)?;
             let d = Daemon::start(node)?;
-            eprintln!("macsync daemon running on {} (Ctrl-C to stop)", d.server_addr());
+            match d.server_addr() {
+                Some(a) => eprintln!("alpinesync daemon running on {a} (Ctrl-C to stop)"),
+                None => eprintln!("alpinesync daemon running, not listening until paired (Ctrl-C to stop)"),
+            }
             d.run_until_signal()
         }
         Cmd::Status { unit, json } => {
@@ -482,7 +539,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Browse { dir, json } => {
             let (unit, sub) = split_root_path(&cfg, &dir)?;
-            let req = IpcRequest::Browse { unit: unit.clone(), dir: sub.clone() };
+            let req = IpcRequest::Browse { unit: unit.clone(), dir: sub.clone(), path: None, local: false };
             let v = via_daemon(&cfg, req, |n| {
                 let p = n.connect_peer().ok();
                 let items =
@@ -494,6 +551,56 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 output::browse(&v);
+            }
+            Ok(())
+        }
+        Cmd::Diag { minutes, local, json, out } => {
+            let since_ms = macsync_engine::telemetry::now_ms() - minutes.max(1) * 60_000;
+            let v = match ipc::call(&cfg.state_dir(), &IpcRequest::Diag { since_ms, peer: !local })? {
+                Some(v) => v,
+                None => {
+                    let events: Vec<Value> = macsync_engine::telemetry::read_files(&cfg.state_dir(), since_ms)
+                        .iter()
+                        .filter_map(|l| serde_json::from_str(l).ok())
+                        .collect();
+                    json!({"devices": [{"name": cfg.device_name, "self": true, "offset_ms": 0,
+                                        "events": events, "note": "daemon not running: log files only"}]})
+                }
+            };
+            let text = if json { serde_json::to_string_pretty(&v)? + "\n" } else { output::diag(&v) };
+            match out {
+                Some(p) => {
+                    std::fs::write(&p, text).with_context(|| format!("write {}", p.display()))?;
+                    println!("{}", p.display());
+                }
+                None => print!("{text}"),
+            }
+            Ok(())
+        }
+        Cmd::Overwrite { path, from_peer } => {
+            let v = ipc::call(&cfg.state_dir(), &IpcRequest::Win { path, here: !from_peer })?
+                .context("the daemon does not run: start it with `alpinesync daemon` or the app")?;
+            for u in v["units"].as_array().into_iter().flatten() {
+                match u["wins"].as_u64() {
+                    Some(w) => println!(
+                        "{}: {w} newer here, {} removed on the other Mac, {} conflicts closed",
+                        u["unit"].as_str().unwrap_or("?"),
+                        u["removes_there"],
+                        u["conflicts_closed"]
+                    ),
+                    None => println!("{}: the other Mac's state is taken over", u["unit"].as_str().unwrap_or("?")),
+                }
+            }
+            Ok(())
+        }
+        Cmd::First { path } => {
+            let v = ipc::call(&cfg.state_dir(), &IpcRequest::Prioritize { path })?
+                .context("the daemon does not run: start it with `alpinesync daemon` or the app")?;
+            let units: Vec<&str> = v["units"].as_array().into_iter().flatten().filter_map(|u| u.as_str()).collect();
+            if units.is_empty() {
+                println!("nothing to put first");
+            } else {
+                println!("next: {}", units.join(", "));
             }
             Ok(())
         }
@@ -598,7 +705,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Prefer { unit, side } => {
-            let p = macsync_core::Prefer::parse(&side).context("side must be local, remote or none")?;
+            let p = macsync_core::Prefer::parse(&side).context("side must be local, remote, newer or none")?;
             if !open_store(&cfg)?.set_prefer(&unit, p)? {
                 bail!("unknown unit {unit}");
             }
@@ -606,8 +713,13 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Trash { cmd: TrashCmd::List } => {
-            let trash = cfg.root().join(".macsync/trash");
+            let trash = cfg.root().join(macsync_fs::PRIVATE_DIR).join("trash");
             output::trash(&trash)?;
+            Ok(())
+        }
+        Cmd::Trash { cmd: TrashCmd::Empty } => {
+            let v = via_daemon(&cfg, IpcRequest::EmptyTrash, |n| Ok(serde_json::to_value(n.engine.empty_trash()?)?))?;
+            output::trash_emptied(&v);
             Ok(())
         }
         Cmd::Restore { path, to } => restore(&cfg, &path, to.as_deref()),
@@ -693,7 +805,7 @@ fn init(
     println!("device  {} ({})", cfg.device_name, id.device_id());
     println!("root    {}", cfg.root().display());
     println!("state   {}", cfg.state_dir().display());
-    println!("\nnext: `macsync pair listen` on one Mac, `macsync pair connect <host> <code>` on the other");
+    println!("\nnext: `alpinesync pair listen` on one Mac, `alpinesync pair connect <host> <code>` on the other");
     Ok(())
 }
 
@@ -726,7 +838,7 @@ fn discover(config_path: &Path, timeout_s: u64, json: bool) -> Result<()> {
 }
 
 /// Store the paired peer; returns a JSON description incl. warnings.
-fn store_peer(cfg: &Config, r: &pairing::PairResult) -> Result<Value> {
+fn store_peer(cfg: &Config, own: &Identity, r: &pairing::PairResult) -> Result<Value> {
     let store = open_store(cfg)?;
     let mut warnings = Vec::new();
     for p in store.peers()? {
@@ -736,6 +848,10 @@ fn store_peer(cfg: &Config, r: &pairing::PairResult) -> Result<Value> {
         }
     }
     let addr = SocketAddr::new(r.addr.ip(), r.port);
+    // Pairing happens where both Macs are: a network to trust.
+    if let Some(net) = macsync_daemon::network::current() {
+        let _ = macsync_daemon::network::remember(&store, &net);
+    }
     store.add_peer(&PeerRow {
         device: r.info.device.clone(),
         name: r.info.name.clone(),
@@ -762,6 +878,7 @@ fn store_peer(cfg: &Config, r: &pairing::PairResult) -> Result<Value> {
         "device": r.info.device,
         "name": r.info.name,
         "addr": addr.to_string(),
+        "fingerprint": pairing::fingerprint(&own.public, &r.pubkey),
         "warnings": warnings,
     }))
 }
@@ -780,6 +897,87 @@ fn print_paired(v: &Value, json: bool) {
         v["device"].as_str().unwrap_or("?"),
         v["addr"].as_str().unwrap_or("?")
     );
+    println!("fingerprint: {} (the other Mac must show the same words)", v["fingerprint"].as_str().unwrap_or("?"));
+}
+
+/// A pairing made with `--confirm`, waiting for `alpinesync pair confirm`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingPair {
+    result: pairing::PairResult,
+    created_ms: i64,
+}
+
+const PENDING_MAX_MS: i64 = 10 * 60 * 1000;
+
+fn pending_path(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("pairing-pending.json")
+}
+
+/// Store the pairing, or with `confirm` keep it pending and show the fingerprint.
+fn finish_pairing(cfg: &Config, id: &Identity, r: &pairing::PairResult, confirm: bool, json: bool) -> Result<()> {
+    if !confirm {
+        print_paired(&store_peer(cfg, id, r)?, json);
+        return Ok(());
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = pending_path(cfg);
+    let _ = std::fs::remove_file(&path);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    let pending = PendingPair { result: r.clone(), created_ms: macsync_fs::time::now_ms() };
+    std::io::Write::write_all(&mut f, serde_json::to_string(&pending)?.as_bytes())?;
+    let fp = pairing::fingerprint(&id.public, &r.pubkey);
+    if json {
+        println!("{}", json!({"event": "verify", "fingerprint": fp, "name": r.info.name, "device": r.info.device}));
+    } else {
+        println!("fingerprint: {fp}");
+        println!(
+            "if the other Mac shows the same words: alpinesync pair confirm (otherwise: alpinesync pair confirm --reject)"
+        );
+    }
+    Ok(())
+}
+
+fn confirm_pairing(cfg: &Config, id: &Identity, reject: bool, json: bool) -> Result<()> {
+    let path = pending_path(cfg);
+    let text = std::fs::read_to_string(&path).context("no pairing waits for confirmation")?;
+    std::fs::remove_file(&path)?;
+    let pending: PendingPair = serde_json::from_str(&text)?;
+    if macsync_fs::time::now_ms() - pending.created_ms > PENDING_MAX_MS {
+        bail!("the pairing expired; pair again");
+    }
+    if reject {
+        if json {
+            println!("{}", json!({"event": "rejected"}));
+        } else {
+            println!("pairing discarded");
+        }
+        return Ok(());
+    }
+    print_paired(&store_peer(cfg, id, &pending.result)?, json);
+    Ok(())
+}
+
+/// The pairing code: deprecated argument, ALPINESYNC_PAIR_CODE, or one line of stdin.
+fn pair_code(arg: Option<String>) -> Result<String> {
+    let raw = match arg {
+        Some(c) => c,
+        None => match macsync_fs::env_string("PAIR_CODE").ok_or(()) {
+            Ok(c) => c,
+            Err(_) => {
+                if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    eprint!("pairing code: ");
+                }
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line
+            }
+        },
+    };
+    let code: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if code.len() != 6 {
+        bail!("the pairing code has 6 digits");
+    }
+    Ok(code)
 }
 
 fn pair(cfg: &Config, cmd: PairCmd) -> Result<()> {
@@ -787,13 +985,13 @@ fn pair(cfg: &Config, cmd: PairCmd) -> Result<()> {
     let hello = HelloInfo::local(&id, &cfg.device_name, &cfg.root().to_string_lossy());
     let port = cfg.listen.port();
     match cmd {
-        PairCmd::Listen { timeout_s, json } => {
+        PairCmd::Listen { timeout_s, json, confirm } => {
             let listener = TcpListener::bind(SocketAddr::new(cfg.listen.ip(), cfg.pair_port))
                 .with_context(|| format!("bind pairing port {}", cfg.pair_port))?;
             let code = pairing::generate_code();
             // Lets the other Mac find this one without knowing its name.
             let _advert =
-                macsync_net::discovery::Advertiser::start_pairing(&id.device_id(), &cfg.device_name, cfg.pair_port)
+                macsync_net::discovery::Advertiser::start_pairing(&id.device_id(), &cfg.pair_name(), cfg.pair_port)
                     .map_err(|e| tracing::warn!("Bonjour announcement failed: {e:#}"))
                     .ok();
             let ips = local_ips();
@@ -805,19 +1003,21 @@ fn pair(cfg: &Config, cmd: PairCmd) -> Result<()> {
             } else {
                 println!("pairing code: {} {}", &code[..3], &code[3..]);
                 if ips.is_empty() {
-                    println!("on the other Mac run: macsync pair connect <this-mac>.local {code}");
+                    println!("on the other Mac run: alpinesync pair connect <this-mac>.local (it asks for the code)");
                 }
                 for ip in ips {
-                    println!("on the other Mac run: macsync pair connect {ip}:{} {code}", cfg.pair_port);
+                    println!(
+                        "on the other Mac run: alpinesync pair connect {ip}:{} (it asks for the code)",
+                        cfg.pair_port
+                    );
                 }
                 println!("waiting up to {timeout_s} s …");
             }
             let r = pairing::listen(&listener, &code, &id, &hello, port, Duration::from_secs(timeout_s))?;
-            print_paired(&store_peer(cfg, &r)?, json);
-            Ok(())
+            finish_pairing(cfg, &id, &r, confirm, json)
         }
-        PairCmd::Connect { addr, code, json } => {
-            let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        PairCmd::Connect { addr, code, json, confirm } => {
+            let code = pair_code(code)?;
             let with_port = if addr.contains(':') && !addr.starts_with('[') || addr.contains("]:") {
                 addr.clone()
             } else {
@@ -825,15 +1025,15 @@ fn pair(cfg: &Config, cmd: PairCmd) -> Result<()> {
             };
             let sa = macsync_net::lan::resolve(&with_port)?;
             let r = pairing::connect(sa, &code, &id, &hello, port)?;
-            print_paired(&store_peer(cfg, &r)?, json);
-            Ok(())
+            finish_pairing(cfg, &id, &r, confirm, json)
         }
+        PairCmd::Confirm { reject, json } => confirm_pairing(cfg, &id, reject, json),
     }
 }
 
 fn restore(cfg: &Config, rel: &str, to: Option<&Path>) -> Result<()> {
     macsync_core::path::validate(rel).map_err(anyhow::Error::msg)?;
-    let trash = cfg.root().join(".macsync/trash");
+    let trash = cfg.root().join(macsync_fs::PRIVATE_DIR).join("trash");
     let src = trash.join(rel);
     if std::fs::symlink_metadata(&src).is_err() {
         bail!("{} not found in the trash", rel);
@@ -875,7 +1075,7 @@ fn service(cfg: &Config, config_path: &Path, cmd: ServiceCmd) -> Result<()> {
             if cfg!(target_os = "macos") {
                 println!("activate with: launchctl bootstrap gui/$(id -u) {}", target.display());
             } else {
-                println!("activate with: systemctl --user daemon-reload && systemctl --user enable --now macsync");
+                println!("activate with: systemctl --user daemon-reload && systemctl --user enable --now alpinesync");
             }
         }
         ServiceCmd::Uninstall => {

@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::Path;
 
-use filetime::{set_file_mtime, FileTime};
 use macsync_dupes::{scan, GroupKind, Options, Report, Verdict};
 
 const DAY: i64 = 86_400;
@@ -11,7 +10,7 @@ fn put(root: &Path, rel: &str, body: &str, day: i64) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, body).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(T0 + day * DAY, 0)).unwrap();
+    set_mtime(&p, T0 + day * DAY);
 }
 
 /// The same small project, as it was on day 0.
@@ -150,4 +149,10 @@ fn nested_roots_are_rejected() {
     fs::create_dir(d.path().join("x")).unwrap();
     let roots = vec![d.path().to_path_buf(), d.path().join("x")];
     assert!(scan(&roots, &Options::default()).is_err());
+}
+
+/// Set a file's modification time (seconds since the epoch).
+fn set_mtime(p: impl AsRef<std::path::Path>, secs: i64) {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64);
+    std::fs::set_times(p, std::fs::FileTimes::new().set_modified(t)).unwrap();
 }

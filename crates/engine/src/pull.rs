@@ -1,13 +1,15 @@
 //! Pulling a unit from a peer: Merkle descent, decisions, Git coherence,
 //! staging with hash verification, pre-apply checks.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use anyhow::Result;
 use macsync_core::proto::{limits, UnitRoot};
 use macsync_core::{
-    decide, path as rpath, ConflictClass, Decision, Entry, GitClass, Hash, Kind, Policy, Tree, UnitKind,
+    decide, path as rpath, ConflictClass, Decision, Entry, GitClass, Hash, Kind, Policy, Prefer, Tree, UnitKind,
 };
 use macsync_fs::{ops, scan};
 use macsync_store::Stored;
@@ -23,6 +25,23 @@ pub struct PullOptions {
     pub dry_run: bool,
 }
 
+/// Units the user wants first (the daemon's priority queue).
+pub trait PullQueue {
+    /// The next unit to pull ahead of the rest, skipping `done`.
+    fn next(&self, done: &BTreeSet<String>) -> Option<String>;
+    /// `unit` was pulled (or does not exist on the peer).
+    fn done(&self, unit: &str);
+}
+
+struct NoQueue;
+
+impl PullQueue for NoQueue {
+    fn next(&self, _: &BTreeSet<String>) -> Option<String> {
+        None
+    }
+    fn done(&self, _: &str) {}
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Outcome {
     InSync,
@@ -35,6 +54,9 @@ pub enum Outcome {
     Failed(String),
     /// The name is another spelling of a local unit (case-insensitive volume).
     Skipped(String),
+    /// An older commit is checked out here: nothing is written into the
+    /// repository until a branch is checked out again.
+    OldCommit(String),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -53,6 +75,13 @@ pub struct PullReport {
     pub converged: bool,
     /// Wall-clock milliseconds per phase (diagnostics).
     pub timings_ms: Vec<(String, u64)>,
+    /// Files left out because they changed on the peer during the transfer;
+    /// the rest was applied, these follow in the next round.
+    pub skipped: usize,
+    /// True if the pull changed anything here (files, rows or new conflicts).
+    /// Only then is the peer told: a unit that cannot converge (an open
+    /// conflict) would otherwise bounce between the two Macs forever.
+    pub changed: bool,
 }
 
 impl PullReport {
@@ -75,6 +104,8 @@ impl PullReport {
             remote_root,
             converged: false,
             timings_ms: Vec::new(),
+            skipped: 0,
+            changed: false,
         }
     }
 }
@@ -90,6 +121,21 @@ impl std::fmt::Display for RetryLater {
 }
 
 impl std::error::Error for RetryLater {}
+
+/// The content of a pull does not fit on the disk; nothing was written.
+#[derive(Debug)]
+pub struct NoSpace {
+    pub need: u64,
+    pub free: u64,
+}
+
+impl std::fmt::Display for NoSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not enough free space: need {} bytes, {} available", self.need, self.free)
+    }
+}
+
+impl std::error::Error for NoSpace {}
 
 fn retry<T>(msg: impl Into<String>) -> Result<T> {
     Err(RetryLater(msg.into()).into())
@@ -114,18 +160,49 @@ impl Drop for TransferGuard<'_> {
 impl Engine {
     /// Pull every unit that differs from the peer (or only `only`).
     pub fn sync_from(&self, peer: &dyn PeerApi, only: Option<&[String]>, opts: PullOptions) -> Result<Vec<PullReport>> {
+        self.sync_from_queue(peer, only, opts, &NoQueue)
+    }
+
+    /// Like [`Engine::sync_from`], but before each unit `queue` may put a
+    /// unit first (also one outside `only`). The running unit always
+    /// finishes; units are never pulled twice in one call.
+    pub fn sync_from_queue(
+        &self,
+        peer: &dyn PeerApi,
+        only: Option<&[String]>,
+        opts: PullOptions,
+        queue: &dyn PullQueue,
+    ) -> Result<Vec<PullReport>> {
         if self.cfg.mode == Mode::MirrorSend {
             return Ok(Vec::new());
         }
         let mut remote = peer.roots()?;
-        remote.retain(|r| crate::validate_unit_name(&r.name).is_ok());
+        remote.retain(|r| crate::validate_unit_name(&r.name).is_ok() && !self.unit_excluded(&r.name));
         remote.sort_by(|a, b| a.name.cmp(&b.name));
         let names: BTreeSet<String> = remote.iter().map(|r| r.name.clone()).collect();
+        let mut todo: VecDeque<&UnitRoot> =
+            remote.iter().filter(|r| only.is_none_or(|o| o.contains(&r.name))).collect();
+        let mut done: BTreeSet<String> = BTreeSet::new();
         let mut reports = Vec::new();
-        for r in &remote {
-            if only.is_some_and(|o| !o.contains(&r.name)) {
+        loop {
+            if let Some(first) = queue.next(&done) {
+                done.insert(first.clone());
+                todo.retain(|r| r.name != first);
+                // Fresh root: the list above may be old after a long round.
+                let fresh = peer.roots()?.into_iter().find(|r| r.name == first);
+                if let Some(r) =
+                    fresh.filter(|r| crate::validate_unit_name(&r.name).is_ok() && !self.unit_excluded(&r.name))
+                {
+                    let rep = self.pull_with_names(peer, &r, &names, opts);
+                    queue.done(&first);
+                    reports.push(rep);
+                } else {
+                    queue.done(&first);
+                }
                 continue;
             }
+            let Some(r) = todo.pop_front() else { break };
+            done.insert(r.name.clone());
             reports.push(self.pull_with_names(peer, r, &names, opts));
         }
         Ok(reports)
@@ -144,9 +221,65 @@ impl Engine {
         names: &BTreeSet<String>,
         opts: PullOptions,
     ) -> PullReport {
+        let t = std::time::Instant::now();
         let lock = self.unit_lock(&remote.name);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        match self.pull_locked(peer, remote, names, opts) {
+        let waited = t.elapsed();
+        let r = self.pull_unit_locked(peer, remote, names, opts);
+        if matches!(r.outcome, Outcome::Applied) && r.deletes + r.writes > 0 {
+            // Replaced versions went to the trash: keep it within its limits now,
+            // not only at the hourly housekeeping (a render run can add gigabytes).
+            if let Err(e) = self.prune_trash() {
+                tracing::warn!(error = %format!("{e:#}"), "trash prune failed");
+            }
+        }
+        let took = t.elapsed();
+        if took.as_millis() >= 100 || !matches!(r.outcome, Outcome::InSync) {
+            let outcome = match &r.outcome {
+                Outcome::InSync => "in-sync".to_string(),
+                Outcome::Applied => "applied".into(),
+                Outcome::DryRun => "dry-run".into(),
+                Outcome::Deferred(w) => format!("deferred: {w}"),
+                Outcome::Paused => "paused".into(),
+                Outcome::Failed(e) => format!("failed: {e}"),
+                Outcome::Skipped(w) => format!("skipped: {w}"),
+                Outcome::OldCommit(c) => format!("old commit checked out: {c}"),
+            };
+            crate::telemetry::event(
+                "pull",
+                serde_json::json!({"unit": r.unit, "ms": crate::telemetry::ms(took),
+                    "lock_wait_ms": crate::telemetry::ms(waited), "outcome": outcome,
+                    "writes": r.writes, "deletes": r.deletes, "conflicts": r.conflicts,
+                    "fetched": r.bytes_fetched, "converged": r.converged,
+                    "phases": r.timings_ms.iter().map(|(p, ms)| serde_json::json!([p, ms])).collect::<Vec<_>>()}),
+            );
+        }
+        r
+    }
+
+    fn pull_unit_locked(
+        &self,
+        peer: &dyn PeerApi,
+        remote: &UnitRoot,
+        names: &BTreeSet<String>,
+        opts: PullOptions,
+    ) -> PullReport {
+        let result = self.pull_locked(peer, remote, names, opts);
+        if !opts.dry_run {
+            let mut no_space = self.no_space.lock().unwrap_or_else(|e| e.into_inner());
+            match &result {
+                Err(e) => {
+                    if let Some(ns) = e.downcast_ref::<NoSpace>() {
+                        no_space.insert(remote.name.clone(), (ns.need, ns.free));
+                    }
+                }
+                Ok(r) if matches!(r.outcome, Outcome::InSync | Outcome::Applied) => {
+                    no_space.remove(&remote.name);
+                }
+                Ok(_) => {}
+            }
+        }
+        match result {
             Ok(r) => r,
             Err(e) => {
                 let mut r = PullReport::new(&remote.name, remote.root);
@@ -185,6 +318,10 @@ impl Engine {
             rep.outcome = Outcome::Paused;
             return Ok(rep);
         }
+        if let Some(commit) = self.old_commit_checked_out(unit) {
+            rep.outcome = Outcome::OldCommit(commit);
+            return Ok(rep);
+        }
         let on_disk = scan::unit_kind_on_disk(&root, unit);
         if !opts.dry_run {
             match &row {
@@ -218,19 +355,24 @@ impl Engine {
 
         // 1. Merkle descent and entry exchange.
         let mut t = std::time::Instant::now();
-        let (paths, prefixes) = descend(peer, unit, &tree, remote.root)?;
-        let remote_entries = fetch_entries(peer, unit, &paths, &prefixes)?;
-        let mut local: HashMap<String, Stored> = HashMap::new();
-        {
-            let store = self.store();
-            for p in &paths {
-                if let Some(s) = store.entry(unit, p)? {
-                    local.insert(p.clone(), s);
-                }
+        let paths = descend(peer, unit, &tree, remote.root, &self.cfg.excludes)?;
+        let mut remote_entries = fetch_entries(peer, unit, &paths)?;
+        // Excluded here (a build folder switched off): never fetched, even
+        // if the other Mac still synchronises it.
+        remote_entries.retain(|p, _| !self.cfg.excludes.is_excluded_path(&macsync_fs::root_rel(unit, p)));
+        for p in drop_below_symlinks(&mut remote_entries) {
+            if !opts.dry_run {
+                let _ = self.store().log(unit, "warning", &p, "ignored: the peer sent it below a symbolic link", "");
             }
-            for p in &prefixes {
-                for s in store.entries_under(unit, p)? {
-                    local.insert(s.entry.path.clone(), s);
+        }
+        let mut local: HashMap<String, Stored> = HashMap::new();
+        let wanted: Vec<&String> = paths.iter().collect();
+        for chunk in wanted.chunks(limits::ENTRY_BATCH) {
+            // In chunks: status and the peer's requests need the store too.
+            let store = self.store();
+            for p in chunk {
+                if let Some(s) = store.entry(unit, p)? {
+                    local.insert((*p).clone(), s);
                 }
             }
         }
@@ -241,12 +383,25 @@ impl Engine {
         let policy = self.policy_for(unit);
         let me = self.cfg.device.clone();
         let mut decisions: Vec<(String, Option<GitClass>, Decision)> = Vec::new();
+        // Files each Mac rewrites on its own: the newer version wins, unless
+        // the unit has a direction of its own. Never for Git's files.
+        let mut newer_wins: HashSet<String> = HashSet::new();
         for key in &keys {
             let class = class_of(kind, key);
             if class == Some(GitClass::ProcessLocal) {
                 continue;
             }
             let l = local.get(key).map(|s| &s.entry);
+            let policy = match policy {
+                Policy::TwoWay(Prefer::None)
+                    if matches!(class, None | Some(GitClass::Worktree))
+                        && self.cfg.newer_wins.matches(&macsync_fs::root_rel(unit, key)) =>
+                {
+                    newer_wins.insert(key.clone());
+                    Policy::TwoWay(Prefer::Newer)
+                }
+                p => p,
+            };
             let d = match remote_entries.get(key) {
                 Some(r) => decide(l, r, class, policy, &me),
                 None if policy == Policy::MirrorReceive && l.is_some_and(|l| !l.deleted) => {
@@ -256,6 +411,48 @@ impl Engine {
                 None => continue,
             };
             decisions.push((key.clone(), class, d));
+        }
+
+        // 2b. A Git state conflict where one Mac is only behind is a
+        //     fast-forward, not a conflict.
+        let mut waiting_for_objects = Vec::new();
+        if kind == UnitKind::Git {
+            match self.fast_forward_git_state(peer, unit, &local, &remote_entries, &mut decisions, &me)? {
+                crate::fastforward::FastForward::Resolved { ahead, index_replaced } if !opts.dry_run => {
+                    let reason = match ahead {
+                        macsync_gitaware::refs::Ahead::Remote => "Git state: fast-forward to the peer's newer commits",
+                        _ => "Git state: the peer's commits are part of this Mac's history",
+                    };
+                    let _ = self.store().log(unit, "resolve", ".git", reason, "");
+                    if index_replaced {
+                        // What was staged here and is not in the peer's index
+                        // stays in the working tree; the index itself is kept,
+                        // once per version: a pull retried while the peer is
+                        // busy does not save it again.
+                        let index = local.get(".git/index").expect("index in conflict is local");
+                        let src = macsync_fs::abs_path(&root, unit, &index.disk);
+                        let name = match index.entry.blob {
+                            Some(h) => format!("index-{}", h.short()),
+                            None => format!("index-{}", crate::new_tx_id()),
+                        };
+                        let dir = self.conflict_root().join(unit).join(name);
+                        if !dir.join("index").exists() {
+                            std::fs::create_dir_all(&dir)?;
+                            ops::clone_or_copy(&src, &dir.join("index.tmp"))?;
+                            std::fs::rename(dir.join("index.tmp"), dir.join("index"))?;
+                            let _ = self.store().log(
+                                unit,
+                                "resolve",
+                                ".git/index",
+                                "Git state: the peer's index replaces this Mac's (saved)",
+                                &dir.join("index").to_string_lossy(),
+                            );
+                        }
+                    }
+                }
+                crate::fastforward::FastForward::Waiting(held) => waiting_for_objects = held,
+                _ => {}
+            }
         }
 
         // 3. Git coherence: a conflict in HEAD/refs/index holds back the whole
@@ -309,6 +506,7 @@ impl Engine {
         }
 
         let tx = crate::new_tx_id();
+        let _held = self.hold_tx(&tx);
         let mut plan = Plan {
             tx: tx.clone(),
             unit: unit.to_string(),
@@ -318,15 +516,20 @@ impl Engine {
             lock: None,
             actions: Vec::new(),
         };
+        // Left for the next round, which comes right after this pull has
+        // brought the commits.
+        rep.skipped = waiting_for_objects.len();
+        for path in waiting_for_objects {
+            let reason = "held back: waiting for the peer's commits".to_string();
+            plan.actions.push(PlannedAction { path, kind: ActionKind::Skip, reason });
+        }
         let mut disk_cache: HashMap<String, String> = HashMap::new();
         let mut group_locals: Vec<Entry> = Vec::new();
         let mut group_remotes: Vec<Entry> = Vec::new();
         let mut case_keys: HashMap<String, String> = HashMap::new();
         if self.case_insensitive {
-            for s in self.store().entries(unit)? {
-                if !s.entry.deleted {
-                    case_keys.insert(rpath::case_key(&s.entry.path), s.entry.path.clone());
-                }
+            for s in self.store().live_entries(unit)? {
+                case_keys.insert(rpath::case_key(&s.entry.path), s.entry.path.clone());
             }
         }
         let conflict_dir = self.conflict_root().join(unit).join(&tx);
@@ -458,6 +661,9 @@ impl Engine {
                             )
                         }
                         _ if policy == Policy::MirrorReceive => "mirror: peer is authoritative".into(),
+                        _ if newer_wins.contains(&path) || policy == Policy::TwoWay(Prefer::Newer) => {
+                            "changed on both Macs: the newer version wins".into()
+                        }
                         _ => "concurrent change resolved by rule".into(),
                     };
                     if e.deleted {
@@ -474,7 +680,7 @@ impl Engine {
                                     kind: OpKind::Delete,
                                     phase: if is_obj { Phase::ObjectDeletes } else { Phase::Deletes },
                                     rank: rank_of(class),
-                                    entry: Entry::tombstone(&path, s.entry.kind, vv),
+                                    entry: Entry::deletion_of(&s.entry, vv),
                                     staged: None,
                                     source: None,
                                     reason: reason.clone(),
@@ -483,7 +689,7 @@ impl Engine {
                             }
                             None => {
                                 let disk = l.map(|s| s.disk.clone()).unwrap_or_else(|| path.clone());
-                                plan.ops.push(db_op(&path, &disk, Entry::tombstone(&path, e.kind, vv), "tombstone"));
+                                plan.ops.push(db_op(&path, &disk, Entry { vv, ..e }, "tombstone"));
                             }
                         }
                         continue;
@@ -507,12 +713,21 @@ impl Engine {
                         }
                         case_keys.insert(k, path.clone());
                     }
-                    if class == Some(GitClass::Hook) {
+                    // Git never runs its `*.sample` files: no warning for those.
+                    if class == Some(GitClass::Hook) && !path.ends_with(".sample") {
                         let _ = self.store().log(
                             unit,
                             "warning",
                             &path,
-                            "hook changed by sync (never executed by MacSync)",
+                            "hook changed by sync (never executed by Alpine Sync)",
+                            "",
+                        );
+                    } else if path == ".git/config" && local_live.is_some() {
+                        let _ = self.store().log(
+                            unit,
+                            "warning",
+                            &path,
+                            "git config changed by sync (Alpine Sync ignores its programs)",
                             "",
                         );
                     }
@@ -575,6 +790,7 @@ impl Engine {
             })
             .count();
         rep.deletes = plan.ops.iter().filter(|o| o.kind == OpKind::Delete).count();
+        rep.changed = !plan.ops.is_empty() || !plan.conflicts.is_empty();
         rep.conflicts = plan.conflicts.len()
             + plan
                 .actions
@@ -602,6 +818,9 @@ impl Engine {
         self.post_apply(&plan, &mut rep)?;
         rep.lap("post-apply", &mut t);
         rep.outcome = Outcome::Applied;
+        if rep.skipped == 0 {
+            self.churn.lock().unwrap_or_else(|e| e.into_inner()).remove(&plan.unit);
+        }
         Ok(rep)
     }
 
@@ -643,16 +862,12 @@ impl Engine {
             }
         }
 
-        let total: u64 = needs.values().map(|n| n.size).sum();
-        if total > 0 {
-            let free = ops::available_space(staging).unwrap_or(u64::MAX);
-            if free < total.saturating_add(64 * 1024 * 1024) {
-                anyhow::bail!("not enough free space: need {total} bytes, {free} available");
-            }
-        }
         let mut t = std::time::Instant::now();
-        self.fetch(peer, &needs, rep, staging)?;
+        let gone = self.fetch(peer, &needs, rep, staging)?;
         rep.lap("fetch", &mut t);
+        if !gone.is_empty() {
+            self.leave_out_changed(plan, &gone, rep)?;
+        }
 
         // Materialise conflict-store symlinks/dirs.
         for c in &plan.conflicts {
@@ -736,13 +951,60 @@ impl Engine {
         r
     }
 
+    /// Files changed on the peer during the transfer. A unit is applied as
+    /// one snapshot (ADR-0005), so first the whole unit is retried. If that
+    /// keeps happening (a build rewriting its output), the changing files
+    /// are left out and the rest is applied instead of starting over and
+    /// over – but never for Git's own files or conflicts, which stay
+    /// together.
+    fn leave_out_changed(&self, plan: &mut Plan, gone: &HashSet<Hash>, rep: &mut PullReport) -> Result<()> {
+        let short = gone.iter().next().map(|h| h.short()).unwrap_or_default();
+        let tries = {
+            let mut c = self.churn.lock().unwrap_or_else(|e| e.into_inner());
+            let n = c.entry(plan.unit.clone()).or_default();
+            *n += 1;
+            *n
+        };
+        if tries < CHURN_TRIES {
+            return retry(format!("blob {short} no longer available on peer"));
+        }
+        let source_gone = |op: &Op| match &op.source {
+            Some(Source::Blob { hash, .. }) => gone.contains(hash),
+            Some(Source::Reflog { remote, .. }) => gone.contains(remote),
+            _ => false,
+        };
+        let conflict_needs = plan
+            .conflicts
+            .iter()
+            .flat_map(|c| &c.remotes)
+            .any(|r| r.blob.is_some_and(|b| gone.contains(&b)) && !r.deleted);
+        let git = plan.ops.iter().any(|op| source_gone(op) && class_of(plan.unit_kind, &op.path).is_some());
+        if conflict_needs || git {
+            return retry(format!("blob {short} no longer available on peer"));
+        }
+        let dropped: HashSet<String> = plan.ops.iter().filter(|op| source_gone(op)).map(|op| op.path.clone()).collect();
+        plan.ops
+            .retain(|op| !dropped.contains(&op.path) && !op.entry.link.as_ref().is_some_and(|l| dropped.contains(l)));
+        rep.skipped += dropped.len();
+        self.churn.lock().unwrap_or_else(|e| e.into_inner()).remove(&plan.unit);
+        tracing::debug!(unit = %plan.unit, skipped = dropped.len(), "files changed on the peer during transfer; left for the next round");
+        crate::telemetry::event(
+            "pull-skipped",
+            serde_json::json!({"unit": plan.unit, "files": dropped.len(), "example": dropped.iter().next()}),
+        );
+        Ok(())
+    }
+
+    /// Fetch everything in `needs` into staging. Returns the blobs the peer
+    /// no longer has (the file changed there during the transfer).
     fn fetch(
         &self,
         peer: &dyn PeerApi,
         needs: &BTreeMap<Hash, Need>,
         rep: &mut PullReport,
         staging: &Path,
-    ) -> Result<()> {
+    ) -> Result<HashSet<Hash>> {
+        let gone: Mutex<HashSet<Hash>> = Mutex::new(HashSet::new());
         let mut remote_small: Vec<Hash> = Vec::new();
         let mut remote_large: Vec<Hash> = Vec::new();
         let _guard = TransferGuard(self);
@@ -782,7 +1044,28 @@ impl Engine {
                 remote_large.push(*hash);
             }
         }
+        // More data, more connections (up to MAX_LANES in all).
+        let remote_bytes: u64 = remote_small.iter().chain(&remote_large).map(|h| needs[h].size).sum();
+        // Only what comes over the network needs room: content this Mac
+        // already has was cloned above and takes (almost) none on APFS.
+        if remote_bytes > 0 {
+            let mut free = self.free_space(staging).unwrap_or(u64::MAX);
+            let need = remote_bytes.saturating_add(64 * 1024 * 1024);
+            if free < need && self.make_room(need - free)? > 0 {
+                // The oldest previous versions go before a pull fails.
+                free = self.free_space(staging).unwrap_or(u64::MAX);
+            }
+            if free < need {
+                return Err(NoSpace { need, free }.into());
+            }
+        }
+        let lanes = peer.lanes(lane_count(remote_bytes));
+        if !lanes.is_empty() {
+            tracing::debug!(unit = %rep.unit, extra = lanes.len(), bytes = remote_bytes, "parallel transfer");
+        }
+        let fetched = AtomicU64::new(0);
         // Bundles of small files, written by a thread pool.
+        let mut bundles: Vec<&[Hash]> = Vec::new();
         let mut i = 0;
         while i < remote_small.len() {
             let mut bytes = 0u64;
@@ -791,93 +1074,139 @@ impl Engine {
                 bytes += needs[&remote_small[j]].size;
                 j += 1;
             }
-            let batch = &remote_small[i..j];
+            bundles.push(&remote_small[i..j]);
+            i = j;
+        }
+        run_lanes(peer, &lanes, &bundles, &|p: &dyn PeerApi, batch: &&[Hash]| {
             progress(0, 0, &needs[&batch[0]].label);
-            let mut blobs = peer.blobs(batch)?;
+            let mut blobs = p.blobs(batch)?;
             blobs.resize(batch.len(), None);
             let mut items: Vec<(&Need, Vec<u8>)> = Vec::with_capacity(batch.len());
             for (h, b) in batch.iter().zip(blobs) {
                 let data = match b {
                     Some(d) if Hash::of(&d) == *h => d,
-                    _ => self.refetch_small(peer, h)?,
+                    _ => match self.refetch_small(p, h)? {
+                        Some(d) => d,
+                        None => {
+                            gone.lock().unwrap_or_else(|e| e.into_inner()).insert(*h);
+                            continue;
+                        }
+                    },
                 };
-                rep.bytes_fetched += data.len() as u64;
                 items.push((&needs[h], data));
             }
             write_parallel(&items)?;
+            fetched.fetch_add(items.iter().map(|(_, d)| d.len() as u64).sum(), Ordering::Relaxed);
             progress(batch.len() as u64, items.iter().map(|(n, _)| n.size).sum(), "");
-            i = j;
-        }
-        // Large files in ranges.
+            Ok(())
+        })?;
+        // Large files in ranges, the ranges of one file over all connections.
         for h in remote_large {
             let need = &needs[&h];
             progress(0, 0, &need.label);
             let mut attempt = 0;
-            loop {
+            let ok = loop {
                 attempt += 1;
-                match self.fetch_large(peer, &h, need, rep)? {
-                    true => break,
-                    false if attempt < 3 => continue,
-                    false => anyhow::bail!("hash mismatch for blob {} after 3 attempts", h.short()),
+                match self.fetch_large(peer, &lanes, &h, need, &fetched) {
+                    Ok(true) => break true,
+                    Ok(false) if attempt < 3 => continue,
+                    Ok(false) => anyhow::bail!("hash mismatch for blob {} after 3 attempts", h.short()),
+                    Err(e) if e.downcast_ref::<RetryLater>().is_some() => break false,
+                    Err(e) => return Err(e),
                 }
+            };
+            if !ok {
+                gone.lock().unwrap_or_else(|e| e.into_inner()).insert(h);
+                continue;
             }
             copy_rest(&need.dests)?;
             progress(1, 0, "");
         }
+        rep.bytes_fetched += fetched.into_inner();
+        let gone = gone.into_inner().unwrap_or_else(|e| e.into_inner());
         // One bundled flush for everything staged (instead of one per file).
-        let all: Vec<PathBuf> = needs.values().flat_map(|n| n.dests.iter().cloned()).collect();
+        let all: Vec<PathBuf> = needs
+            .iter()
+            .filter(|(h, _)| !gone.contains(*h))
+            .flat_map(|(_, n)| n.dests.iter().cloned())
+            .filter(|p| p.exists())
+            .collect();
         ops::sync_paths(&all)?;
-        Ok(())
+        Ok(gone)
     }
 
-    fn refetch_small(&self, peer: &dyn PeerApi, h: &Hash) -> Result<Vec<u8>> {
+    /// `None`: the peer no longer has this content.
+    fn refetch_small(&self, peer: &dyn PeerApi, h: &Hash) -> Result<Option<Vec<u8>>> {
         for _ in 0..2 {
             match peer.blobs(std::slice::from_ref(h))?.into_iter().next().flatten() {
-                Some(d) if Hash::of(&d) == *h => return Ok(d),
+                Some(d) if Hash::of(&d) == *h => return Ok(Some(d)),
                 Some(_) => continue,
-                None => return retry(format!("blob {} no longer available on peer", h.short())),
+                None => return Ok(None),
             }
         }
         anyhow::bail!("hash mismatch for blob {} after 3 attempts", h.short())
     }
 
-    fn fetch_large(&self, peer: &dyn PeerApi, h: &Hash, need: &Need, rep: &mut PullReport) -> Result<bool> {
-        use std::io::Write;
+    /// One large file: its ranges are fetched over `peer` and `lanes` at
+    /// once and written in place; true if the result has the right hash.
+    fn fetch_large(
+        &self,
+        peer: &dyn PeerApi,
+        lanes: &[Box<dyn PeerApi + Send + Sync>],
+        h: &Hash,
+        need: &Need,
+        fetched: &AtomicU64,
+    ) -> Result<bool> {
+        use std::os::unix::fs::FileExt;
         let dest = &need.dests[0];
-        let mut f = std::fs::File::create(dest)?;
-        let mut hasher = blake3::Hasher::new();
-        let mut off = 0u64;
-        while off < need.size {
-            let len = (need.size - off).min(limits::RANGE_CHUNK);
-            let Some(chunk) = peer.blob_range(h, off, len)? else {
-                return retry(format!("blob {} changed on peer during transfer", h.short()));
-            };
-            if chunk.is_empty() {
-                return retry(format!("blob {} shorter than expected", h.short()));
-            }
-            hasher.update(&chunk);
-            f.write_all(&chunk)?;
-            off += chunk.len() as u64;
-            rep.bytes_fetched += chunk.len() as u64;
-            self.update_transfer(|t| {
-                if let Some(t) = t {
-                    t.bytes_done += chunk.len() as u64;
+        let f = std::fs::File::create(dest)?;
+        f.set_len(need.size)?;
+        let ranges: Vec<(u64, u64)> = (0..need.size)
+            .step_by(limits::RANGE_CHUNK as usize)
+            .map(|off| (off, (need.size - off).min(limits::RANGE_CHUNK)))
+            .collect();
+        run_lanes(peer, lanes, &ranges, &|p: &dyn PeerApi, &(start, len): &(u64, u64)| {
+            let mut off = start;
+            while off < start + len {
+                let Some(chunk) = p.blob_range(h, off, start + len - off)? else {
+                    return retry(format!("blob {} changed on peer during transfer", h.short()));
+                };
+                if chunk.is_empty() {
+                    return retry(format!("blob {} shorter than expected", h.short()));
                 }
-            });
-        }
-        Ok(Hash::from_blake3(hasher.finalize()) == *h)
+                f.write_all_at(&chunk, off)?;
+                off += chunk.len() as u64;
+                fetched.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                self.update_transfer(|t| {
+                    if let Some(t) = t {
+                        t.bytes_done += chunk.len() as u64;
+                    }
+                });
+            }
+            Ok(())
+        })?;
+        drop(f);
+        Ok(ops::hash_file(dest)? == *h)
     }
 
     /// Try to materialise a blob from a local copy (copy-on-write clone where
     /// supported). The copy is verified before use.
+    /// Take the content from a local copy instead of the network: a live
+    /// file anywhere in the root, or one this Mac just moved to the trash
+    /// (a folder moved on the other Mac arrives as deletion plus creation).
+    /// The trash keeps its copy; APFS clones cost neither time nor space.
     fn dedup_local(&self, hash: &Hash, dest: &Path) -> Result<bool> {
-        let candidates = self.store().find_blob(hash)?;
-        for (unit, _path, disk) in candidates {
-            let src = macsync_fs::abs_path(&self.cfg.root, &unit, &disk);
+        let live = self.store().find_blob(hash)?;
+        let live = live.into_iter().map(|(unit, _, disk)| (macsync_fs::abs_path(&self.cfg.root, &unit, &disk), false));
+        let trashed = self.store().find_trashed(hash)?.into_iter().map(|p| (PathBuf::from(p), true));
+        for (src, in_trash) in live.chain(trashed) {
             if ops::clone_or_copy(&src, dest).is_ok() && ops::hash_file(dest).ok() == Some(*hash) {
                 return Ok(true);
             }
             let _ = std::fs::remove_file(dest);
+            if in_trash {
+                let _ = self.store().forget_trashed(&src.to_string_lossy());
+            }
         }
         Ok(false)
     }
@@ -916,7 +1245,11 @@ impl Engine {
     fn post_apply(&self, plan: &Plan, rep: &mut PullReport) -> Result<()> {
         let unit = plan.unit.as_str();
         let unit_dir = macsync_fs::unit_dir(&self.cfg.root, unit);
-        let is_git = plan.unit_kind == UnitKind::Git && macsync_gitaware::resolve_git_dir(&unit_dir).is_some();
+        // Without HEAD the repository was removed (moved or deleted as a
+        // whole), not damaged: fsck would fail and the object restore below
+        // would resurrect a bare `.git/objects` that never goes away.
+        let is_git = plan.unit_kind == UnitKind::Git
+            && macsync_gitaware::resolve_git_dir(&unit_dir).is_some_and(|d| d.join("HEAD").exists());
         let touched_tree = plan.ops.iter().any(|o| o.kind != OpKind::DbOnly && !o.path.starts_with(".git/"));
         let touched_index = plan.ops.iter().any(|o| o.phase == Phase::Index);
         let touched_objects = plan.ops.iter().any(|o| {
@@ -1011,6 +1344,69 @@ fn db_op(path: &str, disk: &str, entry: Entry, reason: &str) -> Op {
 
 /// Paralleles Schreiben (concept): staging files are written by a small
 /// thread pool; durability follows with one bundled flush.
+/// All connections of one transfer, including the main one.
+/// Snapshot retries before files changing during the transfer are left out.
+const CHURN_TRIES: u32 = 3;
+const MAX_LANES: usize = 4;
+/// Outstanding bytes per connection before another one is opened.
+const LANE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Extra connections for a transfer of `bytes`.
+fn lane_count(bytes: u64) -> usize {
+    ((bytes / LANE_BYTES) as usize).min(MAX_LANES - 1)
+}
+
+/// Run `work` for every job, spread over `peer` (this thread) and one thread
+/// per lane. A failing lane gives its job back and stops; errors on `peer`
+/// abort the transfer.
+fn run_lanes<J: Sync>(
+    peer: &dyn PeerApi,
+    lanes: &[Box<dyn PeerApi + Send + Sync>],
+    jobs: &[J],
+    work: &(dyn Fn(&dyn PeerApi, &J) -> Result<()> + Sync),
+) -> Result<()> {
+    if lanes.is_empty() || jobs.len() < 2 {
+        return jobs.iter().try_for_each(|j| work(peer, j));
+    }
+    let next = AtomicUsize::new(0);
+    let back: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let stop = AtomicBool::new(false);
+    let take = || -> Option<usize> {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(i) = back.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Some(i);
+        }
+        let i = next.fetch_add(1, Ordering::SeqCst);
+        (i < jobs.len()).then_some(i)
+    };
+    std::thread::scope(|s| {
+        for lane in lanes {
+            let (take, back) = (&take, &back);
+            s.spawn(move || {
+                while let Some(i) = take() {
+                    if let Err(e) = work(lane.as_ref(), &jobs[i]) {
+                        tracing::debug!(error = %format!("{e:#}"), "transfer connection dropped");
+                        back.lock().unwrap_or_else(|e| e.into_inner()).push(i);
+                        return;
+                    }
+                }
+            });
+        }
+        while let Some(i) = take() {
+            if let Err(e) = work(peer, &jobs[i]) {
+                stop.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+        }
+        Ok(())
+    })?;
+    // Jobs a lane gave back after this thread ran out of work.
+    let rest = std::mem::take(&mut *back.lock().unwrap_or_else(|e| e.into_inner()));
+    rest.into_iter().try_for_each(|i| work(peer, &jobs[i]))
+}
+
 fn write_parallel(items: &[(&Need, Vec<u8>)]) -> Result<()> {
     const THREADS: usize = 8;
     if items.len() < 64 {
@@ -1048,18 +1444,22 @@ fn copy_rest(dests: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Merkle descent: returns the exact paths and the prefixes (whole subtrees)
-/// whose entries must be compared.
-fn descend(
+/// Merkle descent: returns the exact paths whose entries must be compared.
+///
+/// A directory that exists on one side only is followed down its tree
+/// (remote) or listed from the local tree, never fetched as a whole subtree:
+/// below a build directory can lie hundreds of thousands of tombstones that
+/// only matter where the other side still has a file.
+pub(crate) fn descend(
     peer: &dyn PeerApi,
     unit: &str,
     local: &Tree,
     remote_root: Hash,
-) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    excludes: &macsync_fs::Excludes,
+) -> Result<BTreeSet<String>> {
     let mut paths = BTreeSet::new();
-    let mut prefixes = BTreeSet::new();
     if local.root() == remote_root {
-        return Ok((paths, prefixes));
+        return Ok(paths);
     }
     paths.insert(String::new());
     let mut queue: Vec<String> = vec![String::new()];
@@ -1072,7 +1472,8 @@ fn descend(
                 continue;
             }
             let Some(rc) = l.children else {
-                prefixes.insert(l.dir.clone());
+                // Not a directory there (any more): our files below it.
+                local_subtree(local, unit, &l.dir, excludes, &mut paths);
                 continue;
             };
             let lc = local.children(&l.dir).unwrap_or(&[]);
@@ -1086,9 +1487,20 @@ fn descend(
             for c in lc {
                 names.entry(c.name.as_str()).or_default().0 = Some(c);
             }
-            for (name, (lc, rc)) in names {
+            // Project files of this directory on either side (`Cargo.toml`
+            // marks `target` as a build folder before it exists here).
+            let has = |f: &str| names.contains_key(f);
+            for (&name, &(lc, rc)) in &names {
                 let path = rpath::join(&l.dir, name);
                 if rpath::validate(&path).is_err() {
+                    continue;
+                }
+                let root_rel = macsync_fs::root_rel(unit, &path);
+                let listed = |m: &macsync_fs::Marker| match m {
+                    macsync_fs::Marker::Sibling(f, _) => has(f),
+                    _ => false,
+                };
+                if excludes.is_excluded_with(&root_rel, name, &listed) || excludes.is_excluded(&root_rel, name) {
                     continue;
                 }
                 match (lc, rc) {
@@ -1099,44 +1511,84 @@ fn descend(
                     }
                     (a, b) => {
                         paths.insert(path.clone());
-                        if a.is_some_and(|c| c.kind == Kind::Dir) || b.is_some_and(|c| c.kind == Kind::Dir) {
-                            prefixes.insert(path);
+                        if a.is_some_and(|c| c.kind == Kind::Dir) {
+                            local_subtree(local, unit, &path, excludes, &mut paths);
+                        }
+                        if b.is_some_and(|c| c.kind == Kind::Dir) {
+                            queue.push(path);
                         }
                     }
                 }
             }
         }
     }
-    Ok((paths, prefixes))
+    Ok(paths)
 }
 
-fn fetch_entries(
+/// All live paths below `dir` in the local tree (excluded folders left out).
+pub(crate) fn local_subtree(
+    local: &Tree,
+    unit: &str,
+    dir: &str,
+    excludes: &macsync_fs::Excludes,
+    paths: &mut BTreeSet<String>,
+) {
+    let mut todo = vec![dir.to_string()];
+    while let Some(d) = todo.pop() {
+        for c in local.children(&d).unwrap_or(&[]) {
+            let p = rpath::join(&d, &c.name);
+            if excludes.is_excluded(&macsync_fs::root_rel(unit, &p), &c.name) {
+                continue;
+            }
+            if c.kind == Kind::Dir {
+                todo.push(p.clone());
+            }
+            paths.insert(p);
+        }
+    }
+}
+
+pub(crate) fn fetch_entries(
     peer: &dyn PeerApi,
     unit: &str,
     paths: &BTreeSet<String>,
-    prefixes: &BTreeSet<String>,
 ) -> Result<HashMap<String, Entry>> {
     let mut out = HashMap::new();
+    let wanted = paths;
     let paths: Vec<String> = paths.iter().cloned().collect();
-    let prefixes: Vec<String> = prefixes.iter().cloned().collect();
     let mut accept = |e: Entry| {
         if rpath::validate(&e.path).is_ok() {
             out.insert(e.path.clone(), e);
         }
     };
     for chunk in paths.chunks(limits::ENTRY_BATCH) {
+        // Only what was asked for: a peer must not slip in other paths.
         for e in peer.entries(unit, chunk, &[])? {
-            accept(e);
-        }
-    }
-    for chunk in prefixes.chunks(64) {
-        for e in peer.entries(unit, &[], chunk)? {
-            if chunk.iter().any(|p| rpath::is_within(&e.path, p)) {
+            if wanted.contains(&e.path) {
                 accept(e);
             }
         }
     }
     Ok(out)
+}
+
+/// Remove live entries below a path that the same delivery declares a
+/// symbolic link (`x → /elsewhere` plus `x/file`): writing them would follow
+/// the link out of the sync root. Returns the removed paths.
+fn drop_below_symlinks(entries: &mut HashMap<String, Entry>) -> Vec<String> {
+    let links: Vec<String> =
+        entries.values().filter(|e| e.kind == Kind::Symlink && !e.deleted).map(|e| e.path.clone()).collect();
+    if links.is_empty() {
+        return Vec::new();
+    }
+    let below = |p: &str| links.iter().any(|l| p != l && rpath::is_within(p, l));
+    let mut dropped: Vec<String> =
+        entries.values().filter(|e| !e.deleted && below(&e.path)).map(|e| e.path.clone()).collect();
+    for p in &dropped {
+        entries.remove(p);
+    }
+    dropped.sort();
+    dropped
 }
 
 /// Pairs `(new, old)` where the peer renamed `old` to `new` and the two

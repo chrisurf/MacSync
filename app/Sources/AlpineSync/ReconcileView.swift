@@ -52,7 +52,7 @@ private struct ReconcileError: View {
                             Text(n == 1 ? "1 Pfad war nicht lesbar – dort ist keine Aussage möglich (❌)."
                                  : "\(n) Pfade waren nicht lesbar – dort ist keine Aussage möglich (❌).")
                         }
-                        Text("Für Ordner wie Google Drive, iCloud oder Dokumente braucht MacSync den Festplattenvollzugriff.")
+                        Text("Für Ordner wie Google Drive, iCloud oder Dokumente braucht Alpine Sync den Festplattenvollzugriff.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -142,7 +142,7 @@ private struct FolderPane: View {
             }
             Image(systemName: path == nil ? "folder.badge.plus" : "folder.fill")
                 .font(.system(size: 38))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Brand.accent)
             if let path {
                 Text(URL(fileURLWithPath: path).lastPathComponent).fontWeight(.medium).lineLimit(1)
                 Text(Paths.display(path)).font(.caption).foregroundStyle(.secondary)
@@ -155,9 +155,9 @@ private struct FolderPane: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: 210)
-        .background(RoundedRectangle(cornerRadius: 12).fill(hovering ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(hovering ? Brand.accent.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(hovering ? Color.accentColor : Color(nsColor: .separatorColor), style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: [6, 4])))
+            .strokeBorder(hovering ? Brand.accent : Color(nsColor: .separatorColor), style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: [6, 4])))
         .dropDestination(for: URL.self) { urls, _ in
             guard let u = urls.first, (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
             path = u.path
@@ -349,8 +349,8 @@ private struct ReconcileResult: View {
                 .monospacedDigit()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Capsule().fill(on ? Color.accentColor.opacity(0.25) : Color(nsColor: .quaternaryLabelColor).opacity(0.5)))
-                .overlay(Capsule().stroke(on ? Color.accentColor : .clear))
+                .background(Capsule().fill(on ? Brand.accent.opacity(0.25) : Color(nsColor: .quaternaryLabelColor).opacity(0.5)))
+                .overlay(Capsule().stroke(on ? Brand.accent : .clear))
         }
         .buttonStyle(.plain)
         .help(s.title + (on ? " – Filter aufheben" : " – nur diese zeigen"))
@@ -375,10 +375,10 @@ private struct ReconcileResult: View {
 
     private var planBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "list.bullet.clipboard").foregroundStyle(model.plan.isEmpty ? Color.secondary : Color.accentColor)
+            Image(systemName: "list.bullet.clipboard").foregroundStyle(model.plan.isEmpty ? Color.secondary : Brand.accent)
             Text(model.planSummary).foregroundStyle(model.plan.isEmpty ? .secondary : .primary)
             if !model.complete {
-                Text("· gleiche Dateien nicht aufgelistet (ältere macsync-Version)").font(.caption).foregroundStyle(.secondary)
+                Text("· gleiche Dateien nicht aufgelistet (ältere alpinesync-Version)").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button("Plan anzeigen …") { model.showingPlan.toggle() }
@@ -399,23 +399,40 @@ private struct ReconcileResult: View {
 
 private struct ReconcileTable: View {
     @ObservedObject var model: ReconcileModel
+    /// Header clicks of the checkbox columns arrive as sort requests (SwiftUI
+    /// tables on macOS 14 only have text headers); nothing is sorted.
+    @State private var sort: [KeyPathComparator<RNode>] = []
 
     var body: some View {
-        Table(model.rows, selection: $model.selection) {
+        Table(model.rows, selection: $model.selection, sortOrder: $sort) {
             TableColumn("ALT") { n in NameCell(model: model, node: n, old: true) }
-                .width(min: 160, ideal: 250)
-            TableColumn("Größe") { n in size(n.inOld, n.oldBytes) }
+                .width(min: 160, ideal: 220)
+            TableColumn("Größe") { n in size(n.inOld, n.oldBytes, planned: model.plan[n.id] != nil) }
                 .width(min: 56, ideal: 66)
             TableColumn("Geändert") { n in Text(n.inOld ? date(n.oldMs) : "").foregroundStyle(.secondary) }
-                .width(min: 90, ideal: 118)
+                .width(min: 90, ideal: 104)
             TableColumn("") { n in StateCell(model: model, node: n) }
-                .width(min: 90, ideal: 150)
+                .width(min: 90, ideal: 120)
+            TableColumn(header(.copy), value: \RNode.copyColumn) { n in CheckCell(model: model, node: n, column: .copy) }
+                .width(min: 74, ideal: 84)
+            TableColumn(header(.move), value: \RNode.moveColumn) { n in CheckCell(model: model, node: n, column: .move) }
+                .width(min: 84, ideal: 96)
             TableColumn("NEU") { n in NameCell(model: model, node: n, old: false) }
-                .width(min: 160, ideal: 250)
+                .width(min: 160, ideal: 210)
             TableColumn("Größe") { n in size(n.inNew, n.newBytes) }
                 .width(min: 56, ideal: 66)
             TableColumn("Geändert") { n in Text(n.inNew ? date(n.newMs) : "").foregroundStyle(.secondary) }
-                .width(min: 90, ideal: 118)
+                .width(min: 90, ideal: 104)
+        }
+        .onChange(of: sort) { _, new in
+            guard let c = new.first else { return }
+            sort = []
+            if !model.applying { model.toggleAll(c.keyPath == \RNode.copyColumn ? .copy : .move) }
+        }
+        .onKeyPress(.space) {
+            guard !model.applying, !model.selection.isEmpty else { return .ignored }
+            model.toggleCopySelected()
+            return .handled
         }
         .contextMenu(forSelectionType: Int.self) { ids in
             ReconcileActions(model: model, targets: ids.sorted().map { model.nodes[$0] }, menu: true)
@@ -426,8 +443,64 @@ private struct ReconcileTable: View {
         }
     }
 
-    private func size(_ present: Bool, _ b: Int64?) -> some View {
-        Text(present ? b.map { Activity.bytes($0) } ?? "" : "").foregroundStyle(.secondary).monospacedDigit()
+    /// Header with the state of its checkboxes: ☐ none, ⊟ some, ☑ all visible rows.
+    private func header(_ column: PlanColumn) -> Text {
+        let glyph: String
+        switch model.headerState(column) {
+        case .none: glyph = "☐"
+        case .mixed: glyph = "⊟"
+        case .all: glyph = "☑"
+        }
+        return Text("\(glyph) \(column.title)")
+    }
+
+    /// Planned and from 1 GB on: orange, so a huge folder is not overlooked.
+    @ViewBuilder
+    private func size(_ present: Bool, _ b: Int64?, planned: Bool = false) -> some View {
+        if present, let b, planned, b >= ReconcileModel.largeBytes {
+            Text(Activity.bytes(b)).fontWeight(.semibold).foregroundStyle(.orange).monospacedDigit()
+        } else {
+            Text(present ? b.map { Activity.bytes($0) } ?? "" : "").foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+}
+
+private extension RNode {
+    /// Sort keys only to tell the checkbox column headers apart.
+    var copyColumn: Int { id }
+    var moveColumn: Int { id }
+}
+
+/// „Kopieren“ / „Verschieben“ checkbox of a row; empty where not possible.
+private struct CheckCell: View {
+    @ObservedObject var model: ReconcileModel
+    let node: RNode
+    let column: PlanColumn
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if model.coveredBy(column, node) {
+                Toggle("", isOn: .constant(true)).labelsHidden().disabled(true)
+                    .help("mit Ordner – den Ordner abwählen, um einzelne Dateien zu wählen")
+            } else if let op = model.op(column, for: node) {
+                Toggle("", isOn: Binding(get: { model.isChecked(column, node) }, set: { _ in model.toggle(column, node) }))
+                    .labelsHidden()
+                    .disabled(model.applying)
+                    .help(help(op))
+                if model.isChecked(column, node), let b = node.oldBytes, b >= ReconcileModel.largeBytes {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        .help("\(Activity.bytes(b)) – wirklich alles?")
+                }
+            }
+        }
+    }
+
+    private func help(_ op: PlanOp) -> String {
+        switch op {
+        case .replace: return "ALT-Fassung übernehmen – die NEU-Fassung kommt in den Papierkorb"
+        case .move: return "Nach NEU verschieben – die ALT-Quelle kommt nach bestätigter Kopie in den Papierkorb"
+        default: return "Nach NEU kopieren"
+        }
     }
 }
 
@@ -454,7 +527,7 @@ private struct NameCell: View {
             }
             if present {
                 Image(systemName: node.isDir ? "folder.fill" : "doc")
-                    .foregroundStyle(node.isDir ? Color.accentColor : .secondary)
+                    .foregroundStyle(node.isDir ? Brand.accent : .secondary)
                     .frame(width: 16)
                 Text(old ? node.name : node.nameNew)
                     .lineLimit(1)
@@ -480,7 +553,7 @@ private struct NameCell: View {
             }) {
                 // Same place: the name is enough; elsewhere the whole target.
                 Text("→ " + (to == node.path ? node.name : to))
-                    .foregroundStyle(Color.accentColor).lineLimit(1).truncationMode(.head)
+                    .foregroundStyle(Brand.accent).lineLimit(1).truncationMode(.head)
             } else if let m = node.movedTo {
                 Text("→ \(m)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     .help("Verschoben nach \(m)")
@@ -502,10 +575,11 @@ private struct StateCell: View {
             if let s = model.runState(node), let run = model.run {
                 RunBadge(state: s.state, op: run.ops[s.index], fraction: run.fraction(s.index),
                          cloud: run.codes[s.index] == "cloud_unavailable" ? model.cloudName : nil)
-            } else if let p = model.plan[node.id] {
+            } else if let p = model.plan[node.id], p.op == .keepBoth || p.op == .trashOld {
+                // Copy, move and replace show as checkboxes.
                 OpBadge(op: p.op)
             } else if model.covered(node) {
-                Text("mit Ordner").font(.caption).foregroundStyle(Color.accentColor)
+                Text("mit Ordner").font(.caption).foregroundStyle(Brand.accent)
             } else if node.isDir && node.open > 0 && node.folderState != .onlyOld {
                 Text("\(node.open) offen").font(.caption).foregroundStyle(.secondary)
             }
@@ -542,7 +616,7 @@ private struct RunBadge: View {
                 }
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(Brand.accent)
         case .done:
             Text("✓ " + op.done).font(.caption.weight(.medium)).foregroundStyle(.green)
                 .help(op == .trashOld ? "Prüfsumme identisch – ALT liegt im Papierkorb" : "")
@@ -569,7 +643,8 @@ private struct ReconcileActions: View {
     var body: some View {
         // While a plan runs it cannot be changed.
         let editable = model.applying ? [] : targets
-        let ops = PlanOp.all.compactMap { op -> (PlanOp, [RNode])? in
+        // Copy, move and replace are the checkbox columns.
+        let ops = [PlanOp.keepBoth, .trashOld].compactMap { op -> (PlanOp, [RNode])? in
             let ns = editable.filter { model.ops(for: $0).contains(op) }
             return ns.isEmpty ? nil : (op, ns)
         }
@@ -629,7 +704,7 @@ private struct ReconcileDetail: View {
                             Text("ALT: +\(r) / −\(a) Zeilen gegenüber NEU").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         }
                         if let p = model.plan[n.id] {
-                            Text("Plan: \(p.op.short)").font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
+                            Text("Plan: \(p.op.short)").font(.caption.weight(.medium)).foregroundStyle(Brand.accent)
                         }
                     }
                     .frame(width: 170)
@@ -746,7 +821,7 @@ private struct OpBadge: View {
     let op: PlanOp
 
     var body: some View {
-        let color = op == .trashOld ? Color.red : Color.accentColor
+        let color = op == .trashOld ? Color.red : Brand.accent
         Text(op.short)
             .font(.caption.weight(.medium))
             .foregroundStyle(color)
@@ -766,7 +841,7 @@ private struct PlanLine: View {
         HStack(spacing: 8) {
             OpBadge(op: row.item.op).frame(width: 84, alignment: .leading)
             Image(systemName: row.item.dir ? "folder.fill" : "doc")
-                .foregroundStyle(row.item.dir ? Color.accentColor : .secondary)
+                .foregroundStyle(row.item.dir ? Brand.accent : .secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.path).lineLimit(1).truncationMode(.middle)

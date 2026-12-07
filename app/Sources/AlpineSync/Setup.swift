@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// A Mac that waits for pairing (`macsync discover --json`).
+/// A Mac that waits for pairing (`alpinesync discover --json`).
 struct Candidate: Decodable, Identifiable, Hashable {
     var device: String
     var name: String
@@ -12,7 +12,11 @@ struct Candidate: Decodable, Identifiable, Hashable {
 @MainActor
 final class SetupModel: ObservableObject {
     enum Step { case folder, pair, done }
-    enum Pairing: Equatable { case idle, waiting(code: String), entering(Candidate), connecting, failed(String) }
+    enum Pairing: Equatable {
+        case idle, waiting(code: String), entering(Candidate), connecting, failed(String)
+        /// Paired but not stored: both Macs must show the same words.
+        case verify(fingerprint: String, name: String)
+    }
 
     @Published var step: Step
     @Published var root: URL
@@ -30,8 +34,8 @@ final class SetupModel: ObservableObject {
     init(step: Step) {
         self.step = step
         let cfg = ConfigFile.load()
-        root = URL(fileURLWithPath: Paths.expand(cfg?.string("root") ?? Paths.home.appendingPathComponent("MacSync").path))
-        name = cfg?.string("device_name") ?? Host.current().localizedName ?? "Mac"
+        root = URL(fileURLWithPath: Paths.expand(cfg?.string("root") ?? Paths.home.appendingPathComponent("Alpine Sync").path))
+        name = Paths.deviceName
         if step == .pair { startDiscovery() }
     }
 
@@ -44,7 +48,7 @@ final class SetupModel: ObservableObject {
         var dir = url.standardizedFileURL
         while dir.path != "/" {
             if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) {
-                return "Der Ordner liegt im Git-Repository \(Paths.display(dir.path)). Meist ist ein eigener Ordner wie ~/MacSync gemeint, der Repositories enthält."
+                return "Der Ordner liegt im Git-Repository \(Paths.display(dir.path)). Meist ist ein eigener Ordner wie ~/Alpine Sync gemeint, der Repositories enthält."
             }
             dir.deleteLastPathComponent()
         }
@@ -107,7 +111,7 @@ final class SetupModel: ObservableObject {
     func waitForOther() {
         AppModel.shared.daemon.stop() // frees the ports, avoids two writers
         pairing = .connecting
-        listen = CLI.stream(["pair", "listen", "--json"], line: { line in
+        listen = CLI.stream(["pair", "listen", "--json", "--confirm"], line: { line in
             Task { @MainActor in self.handle(line) }
         }, done: { status, err in
             Task { @MainActor in
@@ -129,7 +133,9 @@ final class SetupModel: ObservableObject {
         guard digits.count == 6 else { error = "Der Code hat 6 Ziffern"; return }
         pairing = .connecting
         do {
-            let out = try await CLI.run(["pair", "connect", c.addr, digits, "--json"])
+            // The code goes through the environment, not the visible arguments.
+            let out = try await CLI.run(["pair", "connect", c.addr, "--json", "--confirm"],
+                                        env: ["ALPINESYNC_PAIR_CODE": digits])
             handle(out.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch {
             pairing = .failed(error.localizedDescription)
@@ -148,12 +154,26 @@ final class SetupModel: ObservableObject {
         switch obj["event"] as? String {
         case "code":
             pairing = .waiting(code: obj["code"] as? String ?? "")
+        case "verify":
+            pairing = .verify(fingerprint: obj["fingerprint"] as? String ?? "", name: obj["name"] as? String ?? "")
         case "paired":
             pairedWith = obj["name"] as? String
             pairing = .idle
             finishPairing()
+        case "rejected":
+            pairing = .idle
         default:
             break
+        }
+    }
+
+    /// The user compared the words on both Macs.
+    func confirmPairing(_ same: Bool) async {
+        do {
+            let out = try await CLI.run(["pair", "confirm", "--json"] + (same ? [] : ["--reject"]))
+            handle(out.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch {
+            pairing = .failed(error.localizedDescription)
         }
     }
 
@@ -181,15 +201,15 @@ struct SetupView: View {
     @State private var launchAtLogin = true
 
     var body: some View {
+        VStack(spacing: 0) {
+            BrandHeader(subtitle: "Einrichten · \(subtitle)")
+            steps.padding(24)
+        }
+        .frame(width: 520)
+    }
+
+    private var steps: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 28))
-                VStack(alignment: .leading) {
-                    Text("MacSync einrichten").font(.title2.bold())
-                    Text(subtitle).foregroundStyle(.secondary)
-                }
-            }
-            Divider()
             switch setup.step {
             case .folder: folder
             case .pair: pair
@@ -199,8 +219,6 @@ struct SetupView: View {
                 Text(e).foregroundStyle(.red).font(.callout)
             }
         }
-        .padding(24)
-        .frame(width: 520)
     }
 
     private var subtitle: String {
@@ -239,7 +257,7 @@ struct SetupView: View {
         switch setup.pairing {
         case .waiting(let code):
             VStack(spacing: 12) {
-                Text("Öffne MacSync auf dem anderen Mac und gib dort diesen Code ein:")
+                Text("Öffne Alpine Sync auf dem anderen Mac und gib dort diesen Code ein:")
                 Text(code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code)
                     .font(.system(size: 44, weight: .semibold, design: .monospaced))
                     .textSelection(.enabled)
@@ -263,6 +281,22 @@ struct SetupView: View {
             }
         case .connecting:
             HStack { ProgressView().controlSize(.small); Text("Verbinde …") }
+        case .verify(let fingerprint, let name):
+            VStack(spacing: 12) {
+                Text("Verbunden mit „\(name)“. Zeigt der andere Mac dieselben vier Wörter?")
+                    .multilineTextAlignment(.center)
+                Text(fingerprint)
+                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                    .textSelection(.enabled)
+                Text("Nur wenn alle vier Wörter übereinstimmen, ist es wirklich dein Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Nein, abbrechen", role: .destructive) { Task { await setup.confirmPairing(false) } }
+                    Button("Ja, stimmt überein") { Task { await setup.confirmPairing(true) } }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .frame(maxWidth: .infinity)
         case .failed(let m):
             VStack(alignment: .leading, spacing: 8) {
                 Label(m, systemImage: "xmark.octagon").foregroundStyle(.red)
@@ -274,7 +308,7 @@ struct SetupView: View {
                 if let p = setup.pairedWith {
                     Label("Bereits gekoppelt mit \(p)", systemImage: "checkmark.circle").foregroundStyle(.green)
                 }
-                Text("Starte MacSync auch auf dem anderen Mac. Ein Mac wartet und zeigt einen Code, der andere verbindet sich.")
+                Text("Starte Alpine Sync auch auf dem anderen Mac. Ein Mac wartet und zeigt einen Code, der andere verbindet sich.")
                 GroupBox("Wartende Macs im Netzwerk") {
                     if setup.candidates.isEmpty {
                         HStack { ProgressView().controlSize(.small); Text("Suche …").foregroundStyle(.secondary) }
@@ -306,9 +340,9 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(setup.pairedWith.map { "Gekoppelt mit \($0)" } ?? "Eingerichtet", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green).font(.title3)
-            Text("MacSync synchronisiert \(Paths.display(setup.root.path)) im Hintergrund. Das Symbol in der Menüleiste zeigt den Zustand.")
+            Text("Alpine Sync synchronisiert \(Paths.display(setup.root.path)) im Hintergrund. Das Symbol in der Menüleiste zeigt den Zustand.")
             Toggle("Bei Anmeldung automatisch starten", isOn: $launchAtLogin)
-            Text("macOS fragt beim ersten Verbinden, ob MacSync auf das lokale Netzwerk zugreifen darf – bitte „Erlauben“.")
+            Text("macOS fragt beim ersten Verbinden, ob Alpine Sync auf das lokale Netzwerk zugreifen darf – bitte „Erlauben“.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
@@ -333,8 +367,8 @@ final class SetupWindow: NSObject, NSWindowDelegate {
             return
         }
         let m = SetupModel(step: step)
-        let w = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: m)))
-        w.title = "MacSync"
+        let w = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: m).tint(Brand.accent)))
+        w.title = Paths.windowTitle("Alpine Sync")
         w.styleMask = [.titled, .closable]
         w.isReleasedWhenClosed = false
         w.delegate = self

@@ -15,7 +15,7 @@ flowchart BT
   net[macsync-net<br/>Noise/TCP, Pairing, LAN, mDNS]
   daemon[macsync-daemon<br/>Watcher, Scheduler, IPC]
   dupes[macsync-dupes<br/>Duplikate, nur lesend]
-  cli[macsync-cli<br/>Binary macsync]
+  cli[macsync-cli<br/>Binary alpinesync]
   fs --> core
   git --> core
   store --> core
@@ -94,7 +94,7 @@ sequenceDiagram
 ```
 
 * Vor jedem Überschreiben wird die alte Version per Hardlink (O(1)) in
-  `<root>/.macsync/trash/<tx>/` gesichert; Löschungen werden dorthin verschoben.
+  `<root>/.alpinesync/trash/<tx>/` gesichert; Löschungen werden dorthin verschoben.
 * Ein Ordner, der nach dem Löschen seiner bekannten Kinder nicht leer ist
   (nicht synchronisierte Dateien), bleibt erhalten.
 * Schlägt `git fsck --connectivity-only` fehl, werden in dieser Transaktion
@@ -146,9 +146,9 @@ Ergänzend:
 
 | Ort | Inhalt |
 | --- | --- |
-| `~/.config/macsync/config.toml` | Konfiguration |
-| `<state_dir>/macsync.db` | SQLite (WAL) |
+| `~/.config/alpinesync/config.toml` | Konfiguration |
+| `<state_dir>/alpinesync.db` | SQLite (WAL) |
 | `<state_dir>/identity.key` | X25519-Schlüsselpaar (0600) |
 | `<state_dir>/conflicts/` | fremde Versionen bei Konflikten |
-| `<root>/.macsync/staging/` | Staging je Transaktion |
-| `<root>/.macsync/trash/` | Papierkorb (14 Tage) |
+| `<root>/.alpinesync/staging/` | Staging je Transaktion |
+| `<root>/.alpinesync/trash/` | Papierkorb (7 Tage, höchstens 1 GB – was zuerst greift) |

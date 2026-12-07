@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use macsync_core::{Kind, UnitKind};
+use macsync_core::{gitpath, Kind, UnitKind};
 use macsync_fs::{meta, ops, scan};
 use macsync_store::{StatCache, Stored};
 
@@ -75,6 +75,32 @@ impl Engine {
                 let _ = fs::remove_file(p);
             }
         }
+        // Deleting a whole repository: `.git` and the unit directory could
+        // not go while our lock was inside, and object deletions come after
+        // the folders. Retry them now, deepest first.
+        let mut dirs: Vec<&Op> =
+            plan.ops.iter().filter(|o| o.kind == OpKind::Delete && o.entry.kind == Kind::Dir).collect();
+        dirs.sort_by_key(|o| std::cmp::Reverse(macsync_core::path::depth(&o.disk)));
+        for op in dirs {
+            if !self.behind_symlink(&plan.unit, &op.disk) {
+                self.delete_dir(&plan.unit, &op.disk, &trash)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A folder deleted on the other Mac goes as a whole: what is left after
+    /// the synchronised files is moved to the trash if none of it would be
+    /// synchronised (build folders, `.DS_Store`, Git's process-local files).
+    /// New, not yet synchronised work keeps the folder.
+    fn delete_dir(&self, unit: &str, disk: &str, trash: &Path) -> Result<()> {
+        let target = macsync_fs::abs_path(&self.cfg.root, unit, disk);
+        if fs::remove_dir(&target).is_ok() || fs::symlink_metadata(&target).is_err() {
+            return Ok(());
+        }
+        if self.only_excluded_inside(unit, &target, disk) {
+            trash_into(&target, trash, &macsync_fs::root_rel(unit, disk))?;
+        }
         Ok(())
     }
 
@@ -82,6 +108,9 @@ impl Engine {
         let target = macsync_fs::abs_path(&self.cfg.root, unit, &op.disk);
         let trash_rel = macsync_fs::root_rel(unit, &op.disk);
         let e = &op.entry;
+        if op.kind != OpKind::DbOnly && self.behind_symlink(unit, &op.disk) {
+            return Ok(()); // skipped; `commit` records why
+        }
         match op.kind {
             OpKind::DbOnly => {}
             OpKind::Rename => {
@@ -173,20 +202,22 @@ impl Engine {
                     return Ok(());
                 };
                 if md.is_dir() {
-                    match fs::remove_dir(&target) {
-                        Ok(()) => {}
-                        Err(_) if self.only_excluded_inside(&target) => {
-                            ops::move_to_trash(&target, trash, &trash_rel)?;
-                        }
-                        // Contains files that are not (yet) synced: keep it.
-                        Err(_) => {}
+                    self.delete_dir(unit, &op.disk, trash)?;
+                } else if let Some(dest) = ops::move_to_trash(&target, trash, &trash_rel)? {
+                    // Moved on the other Mac: the new place takes it from here.
+                    if let Some(b) = e.blob.filter(|_| md.is_file()) {
+                        let _ = self.store().record_trashed(&dest.to_string_lossy(), &b);
                     }
-                } else {
-                    ops::move_to_trash(&target, trash, &trash_rel)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// True if a directory above `disk` is a symbolic link, so the path would
+    /// lead out of the sync root. Such operations are skipped.
+    fn behind_symlink(&self, unit: &str, disk: &str) -> bool {
+        macsync_fs::ensure_no_symlink_ancestor(&self.cfg.root, &macsync_fs::root_rel(unit, disk)).is_err()
     }
 
     fn set_meta(&self, path: &Path, e: &macsync_core::Entry) -> Result<()> {
@@ -221,15 +252,27 @@ impl Engine {
         Ok(())
     }
 
-    fn only_excluded_inside(&self, dir: &Path) -> bool {
+    /// True if nothing below `dir` (unit-relative `disk`) would be
+    /// synchronised: only excluded entries and empty folders. A repository
+    /// of its own inside counts as content.
+    fn only_excluded_inside(&self, unit: &str, dir: &Path, disk: &str) -> bool {
         let Ok(rd) = fs::read_dir(dir) else {
             return false;
         };
         rd.flatten().all(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            let excluded = self.cfg.excludes.is_excluded(&name, &name);
-            excluded && !e.path().join(".git").exists()
+            let Some(name) = e.file_name().to_str().map(macsync_core::path::nfc) else {
+                return false;
+            };
+            let rel = macsync_core::path::join(disk, &name);
+            let path = e.path();
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir && macsync_fs::is_git_dir(&path) {
+                return false;
+            }
+            if self.cfg.excludes.is_excluded(&macsync_fs::root_rel(unit, &rel), &name) || gitpath::is_excluded(&rel) {
+                return true;
+            }
+            is_dir && self.only_excluded_inside(unit, &path, &rel)
         })
     }
 
@@ -239,9 +282,22 @@ impl Engine {
         let now = macsync_fs::time::now_ms();
         let unit = plan.unit.as_str();
         let mut rows: Vec<(Option<Stored>, &Op)> = Vec::with_capacity(plan.ops.len());
+        let mut skipped: Vec<&Op> = Vec::new();
         for op in &plan.ops {
             let target = macsync_fs::abs_path(&self.cfg.root, unit, &op.disk);
+            let behind_symlink = op.kind != OpKind::DbOnly && self.behind_symlink(unit, &op.disk);
+            if behind_symlink && op.kind != OpKind::Delete {
+                skipped.push(op);
+                continue;
+            }
             let row = match op.kind {
+                // A parent was replaced by a link: the path is gone already.
+                OpKind::Delete if behind_symlink => Some(Stored {
+                    entry: op.entry.clone(),
+                    disk: op.disk.clone(),
+                    stat: StatCache::default(),
+                    changed_ms: now,
+                }),
                 OpKind::Delete => {
                     if fs::symlink_metadata(&target).is_ok() {
                         None // kept (contains unsynced files)
@@ -289,6 +345,17 @@ impl Engine {
                         if st.supersede_conflicts(unit, &op.path)? > 0 {
                             st.log(unit, "resolve", &op.path, "conflict superseded by a newer version", "")?;
                         }
+                        // The Git state is recorded as one conflict on `.git`.
+                        // Its files are only written once it is no conflict
+                        // any more (a fast-forward), so an old record is
+                        // settled. Vector-only rows pass while it is held.
+                        if plan.unit_kind == UnitKind::Git
+                            && op.kind != OpKind::DbOnly
+                            && macsync_core::gitpath::classify(&op.path).is_git_state()
+                            && st.supersede_conflicts(unit, ".git")? > 0
+                        {
+                            st.log(unit, "resolve", ".git", "Git state conflict settled by a fast-forward", "")?;
+                        }
                         if op.kind != OpKind::DbOnly {
                             let action = match op.kind {
                                 OpKind::Delete => "delete",
@@ -301,6 +368,9 @@ impl Engine {
                     }
                     None => st.log(unit, "keep", &op.path, "directory contains unsynced files; not deleted", "")?,
                 }
+            }
+            for op in &skipped {
+                st.log(unit, "warning", &op.path, "skipped: a parent folder is a symbolic link", "")?;
             }
             for c in &plan.conflicts {
                 let remote = c.remotes.first().map(|r| r.vv.display()).unwrap_or_default();
@@ -332,7 +402,19 @@ impl Engine {
                 self.store().tx_remove(&tx.id)?;
                 continue;
             }
-            let mut plan: Plan = macsync_core::codec::decode(&tx.plan).context("decode journaled plan")?;
+            let mut plan: Plan = match macsync_core::codec::decode(&tx.plan) {
+                Ok(p) => p,
+                Err(e) => {
+                    // Journaled by a version with another layout (an update right
+                    // after an interrupted apply). What was applied is on disk; a
+                    // scan captures it, the next pull completes the rest.
+                    tracing::warn!(tx = %tx.id, unit = %tx.unit, error = %e, "dropping a transaction journaled by another version");
+                    let _ = ops::remove_any(&staging);
+                    self.store().tx_remove(&tx.id)?;
+                    let _ = self.scan_unit(&tx.unit, &crate::capture::ScanOptions::default());
+                    continue;
+                }
+            };
             let lock = self.unit_lock(&plan.unit);
             let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
             let unit_dir = macsync_fs::unit_dir(&self.cfg.root, &plan.unit);
@@ -381,4 +463,22 @@ impl Engine {
         }
         Ok(n)
     }
+}
+
+/// Move `path` to the trash, into the folder of the same transaction that
+/// already holds its synchronised files, so a deleted folder stays one folder
+/// there.
+fn trash_into(path: &Path, trash: &Path, rel: &str) -> io::Result<()> {
+    let dest = trash.join(rel);
+    let both_dirs =
+        fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) && fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir());
+    if !both_dirs {
+        ops::move_to_trash(path, trash, rel)?;
+        return Ok(());
+    }
+    for e in fs::read_dir(path)?.flatten() {
+        let name = e.file_name();
+        trash_into(&e.path(), trash, &macsync_core::path::join(rel, &name.to_string_lossy()))?;
+    }
+    fs::remove_dir(path)
 }

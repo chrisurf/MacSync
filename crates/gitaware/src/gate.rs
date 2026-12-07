@@ -40,7 +40,8 @@ pub struct Gate {
 }
 
 struct ProcCache {
-    sys: System,
+    /// `None` if the process list cannot be read: then only lock files count.
+    sys: Option<System>,
     at: Option<Instant>,
     git_cwds: Vec<(u32, PathBuf)>,
 }
@@ -55,7 +56,7 @@ impl Default for Gate {
 
 impl Gate {
     pub fn new() -> Gate {
-        Gate { procs: Mutex::new(ProcCache { sys: System::new(), at: None, git_cwds: Vec::new() }) }
+        Gate { procs: Mutex::new(ProcCache { sys: System::new().ok(), at: None, git_cwds: Vec::new() }) }
     }
 
     /// Check a Git working tree `work` (the unit directory).
@@ -81,15 +82,16 @@ impl Gate {
 
     fn git_process_in(&self, work: &Path) -> Option<u32> {
         let mut c = self.procs.lock().unwrap_or_else(|e| e.into_inner());
+        let c = &mut *c;
+        let sys = c.sys.as_mut()?;
         if c.at.is_none_or(|t| t.elapsed() > PROC_CACHE) {
-            c.sys.refresh_processes_specifics(
+            sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
                 ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
             );
             let me = std::process::id();
-            let list = c
-                .sys
+            let list = sys
                 .processes()
                 .iter()
                 .filter(|(pid, p)| {

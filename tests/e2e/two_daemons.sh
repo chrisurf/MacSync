@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# End-to-end test: two MacSync daemons on loopback, paired with a code,
+# End-to-end test: two Alpine Sync daemons on loopback, paired with a code,
 # continuous sync of Git repositories and ordinary folders, Git torture
 # sequence, latency measurement, conflict detection.
 #
-# Usage: tests/e2e/two_daemons.sh [path/to/macsync]   (default: target/release/macsync)
+# Usage: tests/e2e/two_daemons.sh [path/to/alpinesync]   (default: target/release/alpinesync)
 # Writes a machine-readable summary to $OUT (default: target/e2e-summary.json).
 set -euo pipefail
 
-BIN="${1:-target/release/macsync}"
+BIN="${1:-target/release/alpinesync}"
 BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
 OUT="${OUT:-target/e2e-summary.json}"
 WORK="$(mktemp -d)"
@@ -49,7 +49,7 @@ roots_equal() {
 }
 
 # Portable tree comparison (content, mode, symlink targets; .git/index is
-# compared semantically by MacSync, so it is skipped here).
+# compared semantically by Alpine Sync, so it is skipped here).
 trees_equal() {
   python3 - "$A" "$B" <<'PY'
 import os, stat, sys
@@ -57,13 +57,13 @@ def snap(root):
     out = {}
     for d, dirs, files in os.walk(root):
         rel_d = os.path.relpath(d, root)
-        if rel_d.split(os.sep)[0] == ".macsync":
+        if rel_d.split(os.sep)[0] == ".alpinesync":
             dirs[:] = []
             continue
         for n in dirs + files:
             p = os.path.join(d, n)
             rel = os.path.normpath(os.path.join(rel_d, n))
-            if rel.startswith(".macsync") or n.endswith(".lock") or rel.endswith(os.path.join(".git", "index")):
+            if rel.startswith(".alpinesync") or n.endswith(".lock") or rel.endswith(os.path.join(".git", "index")):
                 continue
             st = os.lstat(p)
             if stat.S_ISLNK(st.st_mode):
@@ -81,10 +81,23 @@ PY
 converged() { roots_equal && trees_equal; }
 
 log "work dir $WORK, ports $PORT_A/$PORT_B"
-ra init --root "$A" --name "Mac A" --listen "127.0.0.1:$PORT_A" --peer "127.0.0.1:$PORT_B" --state-dir "$WORK/a-state" >/dev/null
-rb init --root "$B" --name "Mac B" --listen "127.0.0.1:$PORT_B" --peer "127.0.0.1:$PORT_A" --state-dir "$WORK/b-state" >/dev/null
+# E2E_DISCOVERY=1: no fixed peer address; the daemons find each other by
+# their blinded Bonjour announcement (needs multicast, so off by default).
+if [ "${E2E_DISCOVERY:-0}" = 1 ]; then
+  ra init --root "$A" --name "Mac A" --listen "0.0.0.0:$PORT_A" --state-dir "$WORK/a-state" >/dev/null
+  rb init --root "$B" --name "Mac B" --listen "0.0.0.0:$PORT_B" --state-dir "$WORK/b-state" >/dev/null
+else
+  ra init --root "$A" --name "Mac A" --listen "127.0.0.1:$PORT_A" --peer "127.0.0.1:$PORT_B" --state-dir "$WORK/a-state" >/dev/null
+  rb init --root "$B" --name "Mac B" --listen "127.0.0.1:$PORT_B" --peer "127.0.0.1:$PORT_A" --state-dir "$WORK/b-state" >/dev/null
+  for c in a b; do
+    sed -i.bak 's/^discovery = true/discovery = false/' "$WORK/$c.toml"
+  done
+fi
+# The test data includes 3000 files in node_modules: synchronise them here
+# (switched off by default).
 for c in a b; do
-  sed -i.bak 's/^discovery = true/discovery = false/' "$WORK/$c.toml"
+  sed -i.bak 's/^sync_build_node = false/sync_build_node = true/' "$WORK/$c.toml"
+  grep -q '^sync_build_node = true' "$WORK/$c.toml" || fail "sync_build_node not in $c.toml"
 done
 
 log "pairing"
@@ -93,11 +106,15 @@ PAIR_PID=$!
 wait_until 10 grep -q "pairing code" "$WORK/pair.out" || fail "no pairing code"
 CODE=$(sed -n 's/^pairing code: \([0-9]*\) \([0-9]*\)$/\1\2/p' "$WORK/pair.out")
 # A wrong code is rejected first.
-if ra pair connect "127.0.0.1:$((PORT_B + 1))" 000000 >/dev/null 2>&1 && [ "$CODE" != 000000 ]; then fail "wrong code accepted"; fi
-ra pair connect "127.0.0.1:$((PORT_B + 1))" "$CODE" > "$WORK/pair-a.out"
+if echo 000000 | ra pair connect "127.0.0.1:$((PORT_B + 1))" >/dev/null 2>&1 && [ "$CODE" != 000000 ]; then fail "wrong code accepted"; fi
+ALPINESYNC_PAIR_CODE="$CODE" ra pair connect "127.0.0.1:$((PORT_B + 1))" > "$WORK/pair-a.out"
 wait $PAIR_PID || fail "pair listen failed"
 grep -q "paired with Mac B" "$WORK/pair-a.out" || fail "A not paired"
 grep -q "paired with Mac A" "$WORK/pair.out" || fail "B not paired"
+FP_A=$(sed -n 's/^fingerprint: \(.*\) (the other.*/\1/p' "$WORK/pair-a.out")
+FP_B=$(sed -n 's/^fingerprint: \(.*\) (the other.*/\1/p' "$WORK/pair.out")
+[ -n "$FP_A" ] && [ "$FP_A" = "$FP_B" ] || fail "fingerprints differ: '$FP_A' vs '$FP_B'"
+log "fingerprint on both Macs: $FP_A"
 
 # Initial content on A before the daemons start.
 mkdir -p "$A/notes" "$A/web"
@@ -106,16 +123,24 @@ echo "# Notizen" > "$A/notes/README.md"
 for i in $(seq 1 3000); do d="$A/web/node_modules/pkg$((i % 60))"; mkdir -p "$d"; echo "module.exports=$i" > "$d/f$i.js"; done
 echo "node_modules/" > "$A/web/.gitignore"
 
+if [ "${E2E_DISCOVERY:-0}" = 1 ]; then
+  # Forget the address seen at pairing: only Bonjour can find the peer now.
+  for c in a b; do sqlite3 "$WORK/$c-state/alpinesync.db" "UPDATE peers SET addr = ''"; done
+fi
+
 log "starting daemons"
 # Start the binary directly (not via a shell function) so that $! is the
 # daemon itself and cleanup terminates it.
-MACSYNC_LOG=info "$BIN" --config "$WORK/a.toml" daemon > "$WORK/a.log" 2>&1 & PIDS+=($!)
-MACSYNC_LOG=info "$BIN" --config "$WORK/b.toml" daemon > "$WORK/b.log" 2>&1 & PIDS+=($!)
+ALPINESYNC_LOG=info "$BIN" --config "$WORK/a.toml" daemon > "$WORK/a.log" 2>&1 & PIDS+=($!)
+ALPINESYNC_LOG=info "$BIN" --config "$WORK/b.toml" daemon > "$WORK/b.log" 2>&1 & PIDS+=($!)
 
 T0=$(now_ms)
 wait_until 120 converged || fail "initial sync did not converge"
 INITIAL_MS=$(( $(now_ms) - T0 ))
 log "initial sync converged in ${INITIAL_MS} ms (3000+ files)"
+if [ "${E2E_DISCOVERY:-0}" = 1 ]; then
+  log "found via blinded Bonjour: $(ra peers)"
+fi
 ( cd "$B/web" && git fsck --full --no-dangling ) >/dev/null || fail "fsck after initial sync"
 
 log "latency of a single small change"
@@ -146,7 +171,7 @@ wait_until 60 converged || fail "torture did not converge"
 ( cd "$B/web" && git fsck --full --no-dangling ) >/dev/null || fail "fsck after torture"
 [ "$(cd "$A/web" && git rev-parse HEAD)" = "$(cd "$B/web" && git rev-parse HEAD)" ] || fail "HEAD differs"
 [ "$(cd "$A/web" && git status --porcelain)" = "$(cd "$B/web" && git status --porcelain)" ] || fail "status differs"
-# MacSync must never create stashes/refs of its own: B mirrors A exactly.
+# Alpine Sync must never create stashes/refs of its own: B mirrors A exactly.
 SA=$(cd "$A/web" && git stash list; git for-each-ref); SB=$(cd "$B/web" && git stash list; git for-each-ref)
 [ "$SA" = "$SB" ] || { echo "A: $SA"; echo "B: $SB"; fail "refs/stashes differ"; }
 log "torture converged; fsck ok; HEAD $(cd "$B/web" && git rev-parse --short HEAD)"
@@ -175,6 +200,75 @@ ID=$(ra conflicts --json | python3 -c 'import json,sys; print(json.load(sys.stdi
 ra resolve "$ID" --keep remote >/dev/null
 wait_until 30 converged || fail "not converged after resolution"
 [ "$(cat "$A/shared/doc.txt")" = "edit B" ] || fail "resolution not applied"
+
+log "put first: a queued folder is pulled before the others"
+rb pause >/dev/null
+for u in q1 q2 q3 q4; do mkdir -p "$A/$u"; head -c 200000 /dev/urandom > "$A/$u/data.bin"; done
+wait_until 30 sh -c "\"$BIN\" --config \"$WORK/a.toml\" status --json | grep -q '\"q4\"'" || fail "q-units not captured on A"
+rb first q4 | grep -q "next: q4" || fail "first q4 not accepted"
+rb status --json | python3 -c 'import json,sys; q=json.load(sys.stdin)["priority"]; assert [p["unit"] for p in q]==["q4"], q' \
+  || fail "q4 not in the priority list"
+rb resume >/dev/null
+wait_until 30 test -f "$B/q1/data.bin" -a -f "$B/q4/data.bin" || fail "q-units not synced"
+# Without colour codes; `applied unit=…` lines in the order of the pulls.
+ORDER=$(sed $'s/\x1b\\[[0-9;]*m//g' "$WORK/b.log" | grep -o 'applied unit=q[1-4]' | sed 's/applied unit=//' | tr '\n' ' ' || true)
+[ "${ORDER%% *}" = q4 ] || fail "q4 was not first: $ORDER"
+log "pull order on B: $ORDER"
+wait_until 30 converged || fail "not converged after put first"
+
+log "status of the other Mac during a large transfer"
+mkdir -p "$A/big"
+head -c 600000000 /dev/urandom > "$A/big/large.bin"
+transferring() { rb status --json | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("transfer") else 1)'; }
+wait_until 60 transferring || log "transfer not seen (finished already?)"
+SLOW=0; N=0
+while [ "$N" -lt 5 ] && ! cmp -s "$A/big/large.bin" "$B/big/large.bin"; do
+  T=$(now_ms)
+  rb browse --json > "$WORK/browse.json" || fail "browse during transfer failed"
+  D=$(( $(now_ms) - T )); N=$((N + 1))
+  log "browse during transfer: ${D} ms"
+  [ "$D" -lt 3000 ] || SLOW=$((SLOW + 1))
+done
+[ "$SLOW" = 0 ] || fail "browse waited behind the transfer"
+wait_until 120 converged || fail "large file not converged"
+rm -rf "$A/big"
+wait_until 60 test ! -e "$B/big" || fail "large file not removed"
+
+log "overwrite: one Mac's state replaces the other's, both directions"
+ra pause >/dev/null; rb pause >/dev/null
+mkdir -p "$A/ow" "$B/ow"
+echo "A only" > "$A/ow/x.txt"; echo "B only" > "$B/ow/y.txt"
+ra resume >/dev/null; rb resume >/dev/null
+wait_until 60 test -e "$B/ow/x.txt" -a -e "$A/ow/y.txt" || fail "ow not merged"
+ra pause >/dev/null; rb pause >/dev/null
+echo "A edit" > "$A/ow/x.txt"; echo "B edit" > "$B/ow/x.txt"; echo "B new" > "$B/ow/z.txt"
+ra resume >/dev/null; rb resume >/dev/null
+ra verify ow >/dev/null; rb verify ow >/dev/null
+ra overwrite ow | grep -q "newer here" || fail "overwrite here failed"
+wait_until 60 sh -c "[ \"\$(cat '$B/ow/x.txt')\" = 'A edit' ] && [ ! -e '$B/ow/z.txt' ]" || fail "B did not take A's state"
+echo "B wins" > "$B/ow/y.txt"; rb verify ow >/dev/null
+sleep 1
+ra overwrite ow --from-peer >/dev/null || fail "overwrite from peer failed"
+wait_until 60 sh -c "[ \"\$(cat '$A/ow/y.txt')\" = 'B wins' ]" || fail "A did not take B's state"
+wait_until 60 converged || fail "not converged after overwrite"
+log "overwrite: both directions ok"
+
+log "diagnosis of both Macs"
+rb diag --minutes 10 --json > "$WORK/diag.json" || fail "diag failed"
+python3 - "$WORK/diag.json" <<'PY' || fail "diag misses events of one side"
+import json, sys
+d = json.load(open(sys.argv[1]))["devices"]
+assert len(d) == 2, d
+for dev in d:
+    assert "error" not in dev, dev.get("error")
+    kinds = {e["kind"] for e in dev["events"]}
+    assert "daemon-start" in kinds, (dev["name"], kinds)
+    assert kinds & {"pull", "scan"}, (dev["name"], kinds)
+assert abs(d[1]["offset_ms"]) < 1000, d[1]["offset_ms"]
+PY
+rb diag --minutes 10 --out "$WORK/diag.txt" >/dev/null || fail "diag --out failed"
+grep -q "Summary" "$WORK/diag.txt" || fail "diag text without summary"
+log "diag: $(grep -c . "$WORK/diag.txt") lines, both Macs"
 
 log "verify"
 ra verify --json > "$WORK/verify.json"

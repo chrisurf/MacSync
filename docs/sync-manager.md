@@ -1,6 +1,6 @@
 # Synchronisations-Manager, Fortschritt und Status-Symbol
 
-Stand: umgesetzt in Version 0.3.0.
+Stand: umgesetzt in Version 0.3.0, Manager als Dateimanager seit 0.5.0.
 
 ## 1. Anforderungen
 
@@ -14,7 +14,7 @@ Stand: umgesetzt in Version 0.3.0.
 
 ## 2. Wie es andere machen (Recherche)
 
-| Werkzeug | Dateistatus | Fortschritt | Bewertung für MacSync |
+| Werkzeug | Dateistatus | Fortschritt | Bewertung für Alpine Sync |
 | --- | --- | --- | --- |
 | Dropbox, iCloud Drive, Google Drive | Abzeichen direkt im Finder (File-Provider- bzw. Finder-Sync-Erweiterung) | Menüleiste: „x Dateien, noch y Min.“ | Finder-Abzeichen sind am natürlichsten, brauchen aber eine signierte App-Erweiterung (Developer-ID) – später |
 | Syncthing | Pro Ordner „Synchron / x % / n Elemente nicht synchron“, Liste der ausstehenden Dateien | Prozent und Restgröße pro Ordner | Vorbild für Ordner-Zusammenfassung und „Nicht synchron“-Filter |
@@ -26,10 +26,10 @@ Abzeichen bleiben als Ausbaustufe (Abschnitt 7).
 
 ## 3. Woher der Status kommt (ohne Mehraufwand im Normalfall)
 
-MacSync hält pro Einheit einen **Merkle-Baum** (Hash pro Datei, Hash pro
+Alpine Sync hält pro Einheit einen **Merkle-Baum** (Hash pro Datei, Hash pro
 Ordner über seinen Inhalt) und pro Eintrag einen **Versionsvektor**.
 
-`macsync browse` / IPC `browse` listet **ein Verzeichnis** zur Zeit:
+`alpinesync browse` / IPC `browse` listet **ein Verzeichnis** zur Zeit:
 
 1. Kinder des Verzeichnisses lokal (eigener Baum) und beim anderen Mac
    (eine `tree`-Anfrage).
@@ -51,6 +51,14 @@ Ordner über seinen Inhalt) und pro Eintrag einen **Versionsvektor**.
 Damit ist auch bei 100 000 Dateien jede Ansicht schnell: es wird nur das
 geöffnete Verzeichnis verglichen.
 
+**Seit 0.5.0 wartet `browse` nie auf das Netz.** Anfrage
+`{"cmd":"browse","path":"chrisurf/macmailbox","local":true}`: `path` ist
+relativ zum Sync-Ordner (der Daemon ermittelt die Einheit selbst, auch
+verschachtelte Repositories). `local: true` liefert nur den Stand dieses
+Macs (schnell); `local: false` zusätzlich den des anderen Macs – aber nur
+über eine bereits offene Verbindung, nie mit Verbindungsaufbau. Die Antwort
+sagt mit `remote`, ob der Stand des anderen Macs enthalten ist.
+
 ## 4. Fortschritt und Restzeit
 
 - Der empfangende Mac kennt vor dem Übertragen die vollständige Liste der
@@ -62,6 +70,9 @@ geöffnete Verzeichnis verglichen.
   Rate** (gleitender Mittelwert) und die **Restzeit** = offene Bytes / Rate.
 - Der sendende Mac zählt die ausgelieferten Bytes (`served_bytes`) und zeigt
   „Sende an *Mac A* · 12 MB/s“.
+- Kommt 10 s lang kein Byte an, zeigen Menü und Manager „Übertragung
+  angehalten – anderer Mac antwortet nicht“ statt einer Restzeit (eine
+  abklingende Rate ergäbe sonst Werte wie „noch ca. 29'055 h“).
 - Anzeige: Menü („Empfange 42 % · noch ca. 2 Min.“) und Kopf des Managers
   (Fortschrittsbalken, „3 von 120 Dateien · 120 MB von 290 MB · 25 MB/s ·
   notes/video.mov“).
@@ -75,13 +86,13 @@ geöffnete Verzeichnis verglichen.
 ## 6. Bedienung des Managers
 
 Öffnen: Menü → **Synchronisations-Manager …** (⌘M) oder
-`open -a MacSync --args --manager`.
+`open -a Alpine Sync --args --manager`.
 
 ```
 ┌ Empfange 42 % · noch ca. 2 Min. ───────────────────────────────────────┐
 │ ████████████░░░░░░░  3 von 120 Dateien · 120 MB von 290 MB · notes/a.mov│
 ├────────────────────────────────────────────────────────────────────────┤
-│ ‹  MacSync › notes          [Alle | Nicht synchron]  [Suchen    ] │
+│ ‹  Alpine Sync › notes          [Alle | Nicht synchron]  [Suchen    ] │
 ├──────────────┬────────────┬──────────────┬─────────────────────┬──────┤
 │ Name         │ Dieser Mac │ MacBook M4   │ Status              │ Größe│
 │ 📁 sub       │ ✓ vorhanden│ ✓ vorhanden  │ ✓ Synchron          │  –   │
@@ -93,13 +104,32 @@ geöffnete Verzeichnis verglichen.
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Verzeichnisbaum links** (wie im Finder): Ordner aufklappen, anklicken →
+- **Dateimanager zuerst, Status danach.** Die Liste kommt direkt vom
+  Dateisystem (Ordner zuerst, dann Dateien, mit Größe und Änderungsdatum)
+  und steht sofort – auch ohne laufenden Daemon und ohne Verbindung. Gezeigt
+  wird alles außer `.alpinesync`, `.DS_Store`, `Icon\r` und den
+  Systemordnern, die auch der Scanner überspringt (also z. B. `.claude`).
+  Danach füllt der Status die Spalten in zwei Schritten: erst dieser Mac
+  (`local: true`, Zeitlimit 5 s), dann der andere Mac (Zeitlimit 20 s).
+  Bis dahin steht „Status wird geladen …“ in der Spalte. Was der Daemon
+  kennt, aber nicht auf der Platte liegt (nur auf dem anderen Mac, hier
+  gelöscht), erscheint ausgegraut am Ende.
+- **Hinweise statt Fehlerbild:** Läuft die Synchronisation nicht, bleibt die
+  Liste benutzbar („Synchronisation läuft nicht“, Status „–“). Ist der andere
+  Mac nicht verbunden: Spalte „unbekannt“, Hinweis „… nicht erreichbar“.
+  Fehler (z. B. „Der Daemon antwortet nicht (Zeitüberschreitung)“) stehen in
+  einer schmalen Leiste über der Liste und ersetzen sie nie. Die Fußzeile
+  sagt „alles synchron“ nur, wenn der Stand des anderen Macs geladen ist.
+- Alle 3 s werden Platte und Status neu gelesen, ohne Flackern; Auswahl und
+  Scrollposition bleiben, eine laufende Anfrage wird nicht doppelt gestartet.
+- **Verzeichnisbaum links** (wie im Finder, ebenfalls vom Dateisystem): Ordner aufklappen, anklicken →
   rechts der Inhalt. Ein-/ausblenden mit dem Seitenleisten-Knopf oder ⌃⌘S,
   Breite per Trennlinie verstellbar (die Einstellung bleibt erhalten).
   Ordner mit offenen Änderungen tragen einen Punkt (blau = Änderungen,
   orange = Löschung, rot = Konflikt). Der Baum lädt jeden Ordner erst beim
   Aufklappen – auch große Verzeichnisse bleiben schnell.
-- Doppelklick: Ordner öffnen bzw. Datei öffnen; Pfadleiste oben zum Zurückspringen.
+- Doppelklick, ↩ oder ⌘↓: Ordner öffnen bzw. Datei mit dem Standardprogramm
+  öffnen; ⌘↑ oder Pfadleiste oben zum Zurückspringen.
 - Filter **Nicht synchron** zeigt nur, was noch offen ist.
 - Kontextmenü / Fußleiste pro Auswahl:
   - **Jetzt synchronisieren** – erfasst sofort und holt die betroffenen Einheiten.
@@ -107,21 +137,21 @@ geöffnete Verzeichnis verglichen.
   - **Konflikt ansehen …** – öffnet die Konfliktansicht (Abschnitt 7) mit
     diesem Konflikt.
   - **Konflikt lösen** – Meine Version / Version des anderen Macs / Beide behalten.
-  - **Im Finder zeigen**, **Öffnen**.
+  - **Öffnen**, **Im Finder zeigen**, **Pfad kopieren**.
   - **In den Papierkorb …** – mit Rückfrage; die Löschung wird auf dem anderen
-    Mac nachgezogen (dort 14 Tage im MacSync-Papierkorb).
+    Mac nachgezogen (dort 14 Tage im Alpine-Sync-Papierkorb).
 
 ## 7. Konflikte
 
 Ein Konflikt entsteht, wenn beide Macs denselben Pfad geändert haben, bevor
-abgeglichen werden konnte. MacSync überschreibt dann nichts: die eigene
+abgeglichen werden konnte. Alpine Sync überschreibt dann nichts: die eigene
 Fassung bleibt an ihrem Platz, die des anderen Macs liegt in der
 Konfliktablage (`<state_dir>/conflicts/…`), bis entschieden ist.
 
 **Öffnen:** Menü → **Konflikte …** (⌘K, mit Anzahl), im Manager die rote
 Schaltfläche „n Konflikte“ bzw. Kontextmenü **Konflikt ansehen …**, Klick
-auf die Mitteilung „MacSync: Konflikt“, oder
-`open -a MacSync --args --conflicts [id]`.
+auf die Mitteilung „Alpine Sync: Konflikt“, oder
+`open -a Alpine Sync --args --conflicts [id]`.
 
 ```
 ┌ [Offen | Erledigt]  Art: [Alle Arten ▾]                       [Suchen   ] ┐
@@ -150,7 +180,7 @@ auf die Mitteilung „MacSync: Konflikt“, oder
   ist, sonst beide Dateien.
 - **Lösen:** „Diese behalten“ / „Diese übernehmen“ / „Beide behalten“ (die
   andere Fassung kommt als `name.conflict-<gerät>-<zeit>.ext` daneben).
-  Ersetzte Fassungen bleiben 14 Tage im MacSync-Papierkorb.
+  Ersetzte Fassungen bleiben 14 Tage im Alpine-Sync-Papierkorb.
 - **Viele Konflikte auf einmal:** Ordner (und ggf. Art) wählen, **Alle
   auswählen** (⌘A), rechts „Alle: Version dieses Macs behalten“ bzw. „Alle:
   Version von … übernehmen“. Jede Einheit wird dafür nur einmal erfasst.
@@ -164,8 +194,8 @@ auf die Mitteilung „MacSync: Konflikt“, oder
 | Git-Zustand (`git-state`) | HEAD/Branches/Index beider Macs geändert; nur als Ganzes übernehmbar | Auf einem Mac committen, dann dessen Stand übernehmen |
 | Groß-/Kleinschreibung (`case-collision`) | `todo.md` hier, `TODO.md` dort – für macOS derselbe Name | Die Seite mit der gewünschten Schreibweise übernehmen (Name wird mit übernommen) |
 
-Im Terminal: `macsync conflicts`, `macsync resolve <id>… --keep
-local|remote|both`, `macsync resolve --all [--unit <Ordner>] --keep …`.
+Im Terminal: `alpinesync conflicts`, `alpinesync resolve <id>… --keep
+local|remote|both`, `alpinesync resolve --all [--unit <Ordner>] --keep …`.
 
 ## 8. Grenzen und nächste Schritte
 

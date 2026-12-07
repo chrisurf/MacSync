@@ -15,7 +15,7 @@ fn s(v: &Value) -> String {
 
 pub fn status(v: &Value) {
     println!(
-        "MacSync · {} ({}) · {} · root {}{}",
+        "Alpine Sync · {} ({}) · {} · root {}{}",
         s(&v["name"]),
         s(&v["device"]),
         s(&v["mode"]),
@@ -56,6 +56,17 @@ pub fn status(v: &Value) {
             s(&u["entries"]),
             s(&u["last_sync"])
         );
+    }
+    for u in v["units"].as_array().into_iter().flatten() {
+        if let (Some(need), Some(free)) = (u["no_space"]["need"].as_u64(), u["no_space"]["free"].as_u64()) {
+            println!(
+                "\n⚠ {}: not enough free space on this Mac: needs {}, {} free. Free up {} – sync resumes by itself.",
+                s(&u["name"]),
+                bytes(need),
+                bytes(free),
+                bytes(need.saturating_sub(free))
+            );
+        }
     }
 }
 
@@ -132,8 +143,8 @@ pub fn conflicts(rows: &[ConflictRow]) {
         }
         println!("       stored: {}", c.stored);
     }
-    println!("\nresolve with: macsync resolve <id>... --keep local|remote|both");
-    println!("          or: macsync resolve --all [--unit <unit>] --keep local|remote");
+    println!("\nresolve with: alpinesync resolve <id>... --keep local|remote|both");
+    println!("          or: alpinesync resolve --all [--unit <unit>] --keep local|remote");
 }
 
 pub fn journal(rows: &[LogRow]) {
@@ -169,6 +180,15 @@ pub fn trash(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn trash_emptied(v: &serde_json::Value) {
+    let folders = v["folders"].as_u64().unwrap_or(0);
+    if folders == 0 {
+        println!("trash is empty");
+    } else {
+        println!("removed {folders} trash folders ({})", bytes(v["bytes"].as_u64().unwrap_or(0)));
+    }
+}
+
 fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -181,7 +201,7 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// `macsync browse`: one line per item.
+/// `alpinesync browse`: one line per item.
 pub fn browse(v: &Value) {
     let peer = v["peer"].as_str().unwrap_or("peer");
     if v["online"] != Value::Bool(true) {
@@ -196,6 +216,7 @@ pub fn browse(v: &Value) {
             "delete-here" => "delete here".to_string(),
             "differs" => "changes inside".to_string(),
             "unknown" => "?".to_string(),
+            "old-commit" => "old commit checked out".to_string(),
             s => s.to_string(),
         };
         let dir = if i["kind"] == "dir" { "/" } else { "" };
@@ -204,7 +225,7 @@ pub fn browse(v: &Value) {
     }
 }
 
-/// `macsync dupes`: folder pairs, then same-named files.
+/// `alpinesync dupes`: folder pairs, then same-named files.
 pub fn dupes(r: &macsync_dupes::Report, all: bool) {
     use macsync_dupes::{GroupKind, Verdict};
     let t = macsync_fs::time::local;
@@ -363,7 +384,7 @@ pub fn dupes(r: &macsync_dupes::Report, all: bool) {
     println!("Nothing was changed. Check before deleting – and prefer the Trash.");
 }
 
-/// `macsync dupes ALT NEU`: what of the older copy can go.
+/// `alpinesync dupes ALT NEU`: what of the older copy can go.
 pub fn compare(c: &macsync_dupes::Comparison, verbose: u8, all: bool) {
     use macsync_dupes::{FolderStatus as S, OrderStatus};
     let t = macsync_fs::time::local;
@@ -650,4 +671,74 @@ fn bytes(n: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[u])
     }
+}
+
+/// `alpinesync diag`: one time line for both Macs, the peer's events shifted by
+/// its clock offset. Then a summary per Mac (slowest steps, refusals).
+pub fn diag(v: &Value) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let mut lines: Vec<(i64, String, String)> = Vec::new();
+    let devices = v["devices"].as_array().cloned().unwrap_or_default();
+    for d in &devices {
+        let name = d["name"].as_str().unwrap_or("?").to_string();
+        let offset = d["offset_ms"].as_i64().unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "{name}: {}{}{}",
+            d["version"].as_str().unwrap_or("?"),
+            if offset != 0 { format!(", clock {offset:+} ms") } else { String::new() },
+            d["error"].as_str().or(d["note"].as_str()).map(|e| format!(" – {e}")).unwrap_or_default()
+        );
+        for e in d["events"].as_array().into_iter().flatten() {
+            let t = e["t"].as_i64().unwrap_or(0) - offset;
+            let kind = e["kind"].as_str().unwrap_or("?");
+            let mut fields = String::new();
+            if let Some(o) = e.as_object() {
+                for (k, val) in o {
+                    if k == "t" || k == "kind" || val.is_null() {
+                        continue;
+                    }
+                    let shown = match val {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let _ = write!(fields, " {k}={shown}");
+                }
+            }
+            lines.push((t, name.clone(), format!("{kind:<16}{fields}")));
+        }
+    }
+    lines.sort_by_key(|l| l.0);
+    let width = devices.iter().filter_map(|d| d["name"].as_str()).map(|n| n.chars().count()).max().unwrap_or(4);
+    let _ = writeln!(out);
+    for (t, name, text) in &lines {
+        let _ = writeln!(out, "{}  {name:<width$}  {text}", clock(*t));
+    }
+    // Summary: what took longest, per Mac and kind.
+    let _ = writeln!(out, "\nSummary");
+    for d in &devices {
+        let name = d["name"].as_str().unwrap_or("?");
+        let mut by_kind: std::collections::BTreeMap<&str, (usize, u64)> = Default::default();
+        for e in d["events"].as_array().into_iter().flatten() {
+            let k = by_kind.entry(e["kind"].as_str().unwrap_or("?")).or_default();
+            k.0 += 1;
+            k.1 = k.1.max(e["ms"].as_u64().unwrap_or(0));
+        }
+        let parts: Vec<String> = by_kind
+            .iter()
+            .map(|(k, (n, max))| if *max > 0 { format!("{k} {n}× (max {max} ms)") } else { format!("{k} {n}×") })
+            .collect();
+        let _ = writeln!(out, "  {name}: {}", if parts.is_empty() { "no events".into() } else { parts.join(", ") });
+    }
+    out
+}
+
+/// Local time of day with milliseconds.
+fn clock(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let t: libc::time_t = secs as libc::time_t;
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!("{:02}:{:02}:{:02}.{:03}", tm.tm_hour, tm.tm_min, tm.tm_sec, ms.rem_euclid(1000))
 }

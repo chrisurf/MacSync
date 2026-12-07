@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,23 +44,58 @@ pub enum IpcRequest {
         unit: Option<String>,
     },
     Rescan,
-    /// One directory with the state of every item on both Macs.
+    /// Remember the current network, so the daemon listens here even with
+    /// `hide_in_unknown_networks`.
+    TrustNetwork,
+    /// Synchronise the unit(s) behind `path` next (relative to the root).
+    Prioritize {
+        path: String,
+    },
+    /// One directory with the state of every item on both Macs. `path`
+    /// (relative to the sync root) replaces `unit`/`dir`. `local`: only this
+    /// Mac's state, never the network (fast, for the first paint).
     Browse {
         #[serde(default)]
         unit: Option<String>,
         #[serde(default)]
         dir: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        local: bool,
     },
     /// Conflicts with both versions side by side (the app's conflict view).
     Conflicts {
         #[serde(default)]
         all: bool,
     },
+    /// Remove every previous version from the Alpine Sync trash.
+    EmptyTrash,
     /// Resolve several conflicts with the same choice.
     ResolveMany {
         ids: Vec<i64>,
         choice: String,
     },
+    /// Overwrite: `here` = this Mac's state of `path` replaces the other
+    /// Mac's; otherwise the other Mac's state replaces this one.
+    Win {
+        path: String,
+        here: bool,
+    },
+    /// Hide the notice about a changed `.git/config` or hook of `unit`.
+    DismissGitNotice {
+        unit: String,
+    },
+    /// Telemetry events of both Macs since `since_ms` (`alpinesync diag`).
+    Diag {
+        since_ms: i64,
+        #[serde(default = "yes")]
+        peer: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,27 +138,67 @@ pub(crate) fn serve(path: &Path, node: Arc<Node>, shared: Arc<Shared>) -> Result
     }
     let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    std::thread::Builder::new().name("macsync-ipc".into()).spawn(move || {
+    let busy = Arc::new(AtomicUsize::new(0));
+    std::thread::Builder::new().name("alpinesync-ipc".into()).spawn(move || {
         for conn in listener.incoming() {
             let Ok(stream) = conn else { continue };
-            let (n, s) = (node.clone(), shared.clone());
-            let _ = std::thread::Builder::new().name("macsync-ipc-conn".into()).spawn(move || {
+            // Clients give up after a few seconds and ask again; without a
+            // limit a slow request lets the waiting ones pile up without end.
+            if busy.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
+                busy.fetch_sub(1, Ordering::SeqCst);
+                let _ = refuse_busy(&stream);
+                macsync_engine::telemetry::event("ipc-busy", json!({"limit": MAX_IN_FLIGHT}));
+                continue;
+            }
+            let (n, s, b) = (node.clone(), shared.clone(), busy.clone());
+            let spawned = std::thread::Builder::new().name("alpinesync-ipc-conn".into()).spawn(move || {
                 let _ = handle_conn(stream, &n, &s);
+                b.fetch_sub(1, Ordering::SeqCst);
             });
+            if spawned.is_err() {
+                busy.fetch_sub(1, Ordering::SeqCst);
+            }
         }
     })?;
     Ok(())
 }
 
-fn handle_conn(stream: UnixStream, node: &Node, shared: &Shared) -> Result<()> {
+/// App and CLI requests taking longer are recorded (telemetry).
+const SLOW_IPC: Duration = Duration::from_millis(500);
+
+/// Requests handled at the same time; more are refused at once.
+const MAX_IN_FLIGHT: usize = 16;
+
+fn refuse_busy(mut stream: &UnixStream) -> Result<()> {
+    let resp = IpcResponse { ok: false, data: Value::Null, error: Some("daemon busy, try again".into()) };
+    let mut out = serde_json::to_string(&resp)?;
+    out.push('\n');
+    stream.write_all(out.as_bytes())?;
+    Ok(())
+}
+
+fn handle_conn(stream: UnixStream, node: &Arc<Node>, shared: &Arc<Shared>) -> Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let resp = match serde_json::from_str::<IpcRequest>(&line) {
-        Ok(req) => match dispatch(req, node, shared) {
-            Ok(data) => IpcResponse { ok: true, data, error: None },
-            Err(e) => IpcResponse { ok: false, data: Value::Null, error: Some(format!("{e:#}")) },
-        },
+        Ok(req) => {
+            let cmd = serde_json::to_value(&req).ok().and_then(|v| v["cmd"].as_str().map(str::to_string));
+            let t = std::time::Instant::now();
+            let r = dispatch(req, node, shared);
+            let took = t.elapsed();
+            if took >= SLOW_IPC {
+                macsync_engine::telemetry::event(
+                    "ipc-slow",
+                    json!({"cmd": cmd, "ms": macsync_engine::telemetry::ms(took),
+                           "error": r.as_ref().err().map(|e| format!("{e:#}"))}),
+                );
+            }
+            match r {
+                Ok(data) => IpcResponse { ok: true, data, error: None },
+                Err(e) => IpcResponse { ok: false, data: Value::Null, error: Some(format!("{e:#}")) },
+            }
+        }
         Err(e) => IpcResponse { ok: false, data: Value::Null, error: Some(format!("bad request: {e}")) },
     };
     let mut out = serde_json::to_string(&resp)?;
@@ -131,7 +207,7 @@ fn handle_conn(stream: UnixStream, node: &Node, shared: &Shared) -> Result<()> {
     Ok(())
 }
 
-fn dispatch(req: IpcRequest, node: &Node, shared: &Shared) -> Result<Value> {
+fn dispatch(req: IpcRequest, node: &Arc<Node>, shared: &Arc<Shared>) -> Result<Value> {
     let engine = &node.engine;
     let pause = matches!(req, IpcRequest::Pause { .. });
     Ok(match req {
@@ -178,11 +254,26 @@ fn dispatch(req: IpcRequest, node: &Node, shared: &Shared) -> Result<Value> {
             Daemon::kick(shared);
             serde_json::to_value(r)?
         }
-        IpcRequest::Browse { unit, dir } => Daemon::ipc_browse(node, shared, unit.as_deref(), &dir)?,
+        IpcRequest::TrustNetwork => Daemon::trust_network(node, shared)?,
+        IpcRequest::Prioritize { path } => Daemon::ipc_prioritize(node, shared, &path)?,
+        IpcRequest::Browse { unit, dir, path, local } => {
+            let (unit, dir) = match path {
+                Some(p) => engine.split_path(&p)?,
+                None => (unit, dir),
+            };
+            Daemon::ipc_browse(node, shared, unit.as_deref(), &dir, local)?
+        }
         IpcRequest::Conflicts { all } => {
             let name = engine.store().peers()?.into_iter().last().map(|r| r.name);
             json!({ "peer": name, "conflicts": engine.conflict_views(all)? })
         }
+        IpcRequest::Diag { since_ms, peer } => Daemon::ipc_diag(node, shared, since_ms, peer)?,
+        IpcRequest::Win { path, here } => Daemon::ipc_win(node, shared, &path, here)?,
+        IpcRequest::DismissGitNotice { unit } => {
+            engine.store().dismiss_git_warning(&unit)?;
+            json!("dismissed")
+        }
+        IpcRequest::EmptyTrash => serde_json::to_value(engine.empty_trash()?)?,
         IpcRequest::ResolveMany { ids, choice } => {
             let v = resolve_many(engine, &ids, &choice)?;
             Daemon::kick(shared);

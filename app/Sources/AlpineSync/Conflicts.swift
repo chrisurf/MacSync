@@ -80,10 +80,10 @@ enum ConflictText {
         switch i.conflictClass {
         case "concurrent-modify":
             if i.local.state == "deleted" || i.local.state == "missing" {
-                return "Hier gelöscht, auf \(peer) aber gleichzeitig geändert. MacSync hat nichts gelöscht und nichts überschrieben."
+                return "Hier gelöscht, auf \(peer) aber gleichzeitig geändert. Alpine Sync hat nichts gelöscht und nichts überschrieben."
             }
             if i.remote.state == "deleted" {
-                return "Auf \(peer) gelöscht, hier aber gleichzeitig geändert. MacSync hat die Datei hier behalten."
+                return "Auf \(peer) gelöscht, hier aber gleichzeitig geändert. Alpine Sync hat die Datei hier behalten."
             }
             return "Die Datei wurde auf beiden Macs geändert, bevor sie abgeglichen werden konnte. Beide Fassungen sind erhalten: deine liegt an ihrem Platz, die von \(peer) in der Konfliktablage."
         case "kind-change":
@@ -216,9 +216,9 @@ final class ConflictsModel: ObservableObject {
                 : "\(targets.count) Konflikte: \(label(choice))?"
             switch choice {
             case "remote":
-                alert.informativeText = "Die Fassung dieses Macs wird ersetzt. Sie bleibt 14 Tage im MacSync-Papierkorb (.macsync/trash) wiederherstellbar."
+                alert.informativeText = "Die Fassung dieses Macs wird ersetzt. Sie bleibt bis zu \(Paths.trashKeepText) im Alpine-Sync-Papierkorb (.alpinesync/trash) wiederherstellbar."
             case "local":
-                alert.informativeText = "\(peerName) übernimmt bei der nächsten Synchronisation die Fassung dieses Macs. Die Fassung von \(peerName) bleibt dort im MacSync-Papierkorb."
+                alert.informativeText = "\(peerName) übernimmt bei der nächsten Synchronisation die Fassung dieses Macs. Die Fassung von \(peerName) bleibt dort im Alpine-Sync-Papierkorb."
             default:
                 alert.informativeText = "Die Fassung von \(peerName) wird als zusätzliche Datei „… .conflict-…“ neben deine gelegt."
             }
@@ -344,7 +344,7 @@ struct ConflictsView: View {
                     Label {
                         HStack { Text(u.name == "." ? "Hauptverzeichnis" : u.name).lineLimit(1).truncationMode(.middle); Spacer(); count(u.count) }
                     } icon: {
-                        Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
+                        Image(systemName: "folder.fill").foregroundStyle(Brand.accent)
                     }
                     .tag(u.name)
                 }
@@ -464,7 +464,7 @@ private struct ConflictDetail: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Konflikte").font(.title3.bold())
-            Text("Ein Konflikt entsteht, wenn dieselbe Datei auf beiden Macs geändert wurde, bevor MacSync abgleichen konnte. MacSync überschreibt dann nichts, sondern hält die Fassung von \(model.peerName) zurück, bis du entscheidest.")
+            Text("Ein Konflikt entsteht, wenn dieselbe Datei auf beiden Macs geändert wurde, bevor Alpine Sync abgleichen konnte. Alpine Sync überschreibt dann nichts, sondern hält die Fassung von \(model.peerName) zurück, bis du entscheidest.")
             Text("Links einen Konflikt auswählen, um beide Fassungen zu vergleichen. Für viele gleichartige Konflikte: Ordner wählen, **Alle auswählen** (⌘A), dann gesammelt lösen.")
                 .foregroundStyle(.secondary)
         }
@@ -576,7 +576,7 @@ private struct SideBox: View {
                 Text(title).font(.headline).lineLimit(1)
                 if newer {
                     Text("neuer").font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.blue.opacity(0.18))).foregroundStyle(.blue)
+                        .background(Capsule().fill(Brand.accent.opacity(0.18))).foregroundStyle(Brand.accent)
                 }
                 Spacer()
             }
@@ -597,7 +597,7 @@ private struct SideBox: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(newer ? Color.blue.opacity(0.5) : Color(nsColor: .separatorColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(newer ? Brand.accent.opacity(0.5) : Color(nsColor: .separatorColor)))
     }
 
     private var state: String {
@@ -637,14 +637,14 @@ final class ConflictsWindow: NSObject, NSWindowDelegate {
             return
         }
         let m = ConflictsModel()
-        let w = NSWindow(contentViewController: NSHostingController(rootView: ConflictsView(model: m)))
-        w.title = "MacSync – Konflikte"
+        let w = NSWindow(contentViewController: NSHostingController(rootView: ConflictsView(model: m).tint(Brand.accent)))
+        w.title = Paths.windowTitle("Alpine Sync – Konflikte")
         w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         w.setContentSize(NSSize(width: 1080, height: 600))
         w.isReleasedWhenClosed = false
         w.delegate = self
-        let snapshot = ProcessInfo.processInfo.environment["MACSYNC_SNAPSHOT"]
-        if snapshot == nil { w.setFrameAutosaveName("MacSyncConflicts") }
+        let snapshot = Env.value("SNAPSHOT")
+        if snapshot == nil { w.setFrameAutosaveName("AlpineSyncConflicts") }
         w.center()
         model = m
         window = w

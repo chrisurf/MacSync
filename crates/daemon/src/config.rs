@@ -15,13 +15,16 @@ pub struct Config {
     /// The root directory whose children are synchronised.
     pub root: PathBuf,
     /// Database, identity and conflict store. Defaults to
-    /// `~/Library/Application Support/MacSync` (macOS) or
+    /// `~/Library/Application Support/AlpineSync` (macOS) or
     /// `$XDG_DATA_HOME/macsync`.
     pub state_dir: Option<PathBuf>,
     /// Address of the protocol server.
     pub listen: SocketAddr,
     /// Port used while pairing.
     pub pair_port: u16,
+    /// Name shown to Macs looking for a pairing partner; defaults to the
+    /// device name without its owner ("MacBook Pro").
+    pub pair_name: Option<String>,
     /// `two-way`, `mirror-send` or `mirror-receive`.
     pub mode: String,
     pub peer: PeerConfig,
@@ -36,6 +39,9 @@ pub struct PeerConfig {
     pub address: Option<String>,
     /// Use Bonjour/mDNS to advertise and find the peer.
     pub discovery: bool,
+    /// In networks where the peer was never reached: no open port, no
+    /// announcement; only connect out to the peer (see `network`).
+    pub hide_in_unknown_networks: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -59,9 +65,45 @@ pub struct SyncConfig {
     pub default_excludes: bool,
     /// Globs relative to the root, e.g. `"**/target"`.
     pub excludes: Vec<String>,
+    /// Globs relative to the root of files that each Mac rewrites on its
+    /// own: changed on both, the newer version wins instead of a conflict.
+    /// Default: Obsidian's window layout and plugin settings.
+    pub newer_wins: Vec<String>,
+    /// Synchronise the build and package folders of an ecosystem (see
+    /// `macsync_fs::ECOSYSTEMS`), e.g. `node_modules` or `target`. They can
+    /// be installed or built again on each Mac. Default: no.
+    pub sync_build_node: bool,
+    pub sync_build_python: bool,
+    pub sync_build_rust: bool,
+    pub sync_build_swift: bool,
+    pub sync_build_go: bool,
+    pub sync_build_terraform: bool,
+    /// Synchronise Git's own folders (`.git`). Default: yes.
+    pub sync_git: bool,
     pub tombstone_ttl_days: u64,
+    /// Previous versions in the Alpine Sync trash are removed after this many
+    /// days …
     pub trash_retention_days: u64,
+    /// … or, oldest first, as soon as the trash holds more than this many
+    /// gigabytes – whichever comes first. 0 = no size limit.
+    pub trash_max_gb: u64,
     pub journal_retention_days: u64,
+}
+
+impl SyncConfig {
+    /// Keys of the ecosystems whose build and package folders are not
+    /// synchronised.
+    pub fn skipped_ecosystems(&self) -> Vec<String> {
+        let on = [
+            ("node", self.sync_build_node),
+            ("python", self.sync_build_python),
+            ("rust", self.sync_build_rust),
+            ("swift", self.sync_build_swift),
+            ("go", self.sync_build_go),
+            ("terraform", self.sync_build_terraform),
+        ];
+        on.iter().filter(|(_, sync)| !sync).map(|(k, _)| k.to_string()).collect()
+    }
 }
 
 impl Default for SyncConfig {
@@ -77,9 +119,18 @@ impl Default for SyncConfig {
             strip_quarantine: false,
             default_excludes: true,
             excludes: Vec::new(),
+            newer_wins: macsync_fs::NewerWins::defaults(),
+            sync_build_node: false,
+            sync_build_python: false,
+            sync_build_rust: false,
+            sync_build_swift: false,
+            sync_build_go: false,
+            sync_build_terraform: false,
+            sync_git: true,
             tombstone_ttl_days: 30,
-            trash_retention_days: 14,
-            journal_retention_days: 90,
+            trash_retention_days: 7,
+            trash_max_gb: 1,
+            journal_retention_days: 7,
         }
     }
 }
@@ -92,8 +143,9 @@ impl Default for Config {
             state_dir: None,
             listen: SocketAddr::from(([0, 0, 0, 0], macsync_net::DEFAULT_PORT)),
             pair_port: macsync_net::DEFAULT_PORT + 1,
+            pair_name: None,
             mode: "two-way".into(),
-            peer: PeerConfig { address: None, discovery: true },
+            peer: PeerConfig { address: None, discovery: true, hide_in_unknown_networks: false },
             sync: SyncConfig::default(),
         }
     }
@@ -129,27 +181,38 @@ pub fn expand(p: &Path) -> PathBuf {
 
 /// Default location of the configuration file.
 pub fn default_config_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("MACSYNC_CONFIG") {
+    if let Some(p) = macsync_fs::env_var("CONFIG") {
         return PathBuf::from(p);
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
-    base.join("macsync").join("config.toml")
+    config_base().join(APP_DIR).join("config.toml")
+}
+
+/// Folder name below `~/.config` (and `~/.local/share` on Linux).
+pub const APP_DIR: &str = "alpinesync";
+/// Folder name below `~/Library/Application Support` and `~/Library/Logs`.
+pub const APP_DIR_MAC: &str = "AlpineSync";
+
+pub(crate) fn config_base() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
+}
+
+pub(crate) fn state_base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home().join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"))
+    }
 }
 
 /// Default state directory for this platform.
 pub fn default_state_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/MacSync")
-    } else {
-        let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
-        base.join("macsync")
-    }
+    state_base().join(if cfg!(target_os = "macos") { APP_DIR_MAC } else { APP_DIR })
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         let s = std::fs::read_to_string(path)
-            .with_context(|| format!("read config {} (run `macsync init` first)", path.display()))?;
+            .with_context(|| format!("read config {} (run `alpinesync init` first)", path.display()))?;
         let cfg: Config = toml::from_str(&s).with_context(|| format!("parse config {}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
@@ -160,13 +223,15 @@ impl Config {
             std::fs::create_dir_all(p)?;
         }
         let body = toml::to_string_pretty(self)?;
-        std::fs::write(path, format!("# MacSync configuration\n# Docs: docs/operations.md\n\n{body}"))?;
+        std::fs::write(path, format!("# Alpine Sync configuration\n# Docs: docs/operations.md\n\n{body}"))?;
         Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {
         Mode::parse(&self.mode).with_context(|| format!("unknown mode {:?}", self.mode))?;
         macsync_fs::Excludes::new(&self.sync.excludes, self.sync.default_excludes).context("invalid exclude glob")?;
+        macsync_fs::NewerWins::new(&self.sync.newer_wins).context("invalid newer_wins glob")?;
+
         if !macsync_net::lan::is_local(&self.listen.ip()) && !self.listen.ip().is_unspecified() {
             anyhow::bail!("listen address {} is not a local address", self.listen);
         }
@@ -191,14 +256,28 @@ impl Config {
         Mode::parse(&self.mode).unwrap_or_default()
     }
 
+    /// Name announced while pairing.
+    pub fn pair_name(&self) -> String {
+        match self.pair_name.as_deref().map(str::trim) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => macsync_net::discovery::short_name(&self.device_name),
+        }
+    }
+
     pub fn engine_config(&self, device: &str) -> Result<EngineConfig> {
         let mut e = EngineConfig::new(self.root(), self.state_dir(), device);
         e.mode = self.mode();
-        e.excludes = macsync_fs::Excludes::new(&self.sync.excludes, self.sync.default_excludes)?;
+        e.excludes = macsync_fs::Excludes::new(&self.sync.excludes, self.sync.default_excludes)?.with_ecosystems(
+            &self.root(),
+            &self.sync.skipped_ecosystems(),
+            self.sync.sync_git,
+        );
+        e.newer_wins = macsync_fs::NewerWins::new(&self.sync.newer_wins)?;
         e.strip_quarantine = self.sync.strip_quarantine;
         e.fsck_after_apply = self.sync.fsck_after_apply;
         e.tombstone_ttl_days = self.sync.tombstone_ttl_days;
         e.trash_retention_days = self.sync.trash_retention_days;
+        e.trash_max_bytes = self.sync.trash_max_gb.saturating_mul(1 << 30);
         e.journal_retention_days = self.sync.journal_retention_days;
         Ok(e)
     }

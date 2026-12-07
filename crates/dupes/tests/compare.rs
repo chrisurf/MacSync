@@ -2,7 +2,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use filetime::{set_file_mtime, FileTime};
 use macsync_dupes::{compare, Comparison, FolderStatus, Options, OrderStatus, State};
 
 const DAY: i64 = 86_400;
@@ -12,7 +11,7 @@ fn put(root: &Path, rel: &str, body: &str, day: i64) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, body).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(T0 + day * DAY, 0)).unwrap();
+    set_mtime(&p, T0 + day * DAY);
 }
 
 /// Two repositories, as they were on day 0.
@@ -163,4 +162,10 @@ fn names_differing_in_case_are_the_same_path() {
     let c = run(old.path(), new.path());
     assert_eq!(c.folders[0].status, FolderStatus::Identical, "{:#?}", c.entries);
     assert_eq!(folder(&c, "Projekt").name, "Projekt", "ALT's spelling is shown");
+}
+
+/// Set a file's modification time (seconds since the epoch).
+fn set_mtime(p: impl AsRef<std::path::Path>, secs: i64) {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64);
+    std::fs::set_times(p, std::fs::FileTimes::new().set_modified(t)).unwrap();
 }

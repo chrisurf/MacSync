@@ -116,7 +116,13 @@ impl Engine {
                     Response::BlobRange(self.serve_blob_range(&hash, offset, len)?)
                 }
                 Request::Ping => Response::Pong,
-                Request::Hello { .. } | Request::Changed { .. } => Response::Ok,
+                Request::Diag { since_ms, max } => Response::Diag {
+                    now_ms: crate::telemetry::now_ms(),
+                    events: crate::telemetry::since(since_ms, max.min(50_000) as usize),
+                },
+                Request::Hello { .. } | Request::Changed { .. } | Request::Prioritize { .. } => Response::Ok,
+                // Needs a connection back to the asking Mac: the daemon.
+                Request::Win { .. } => Response::Error("not supported here".into()),
             })
         })();
         r.unwrap_or_else(|e| Response::Error(e.to_string()))

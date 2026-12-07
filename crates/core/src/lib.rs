@@ -1,4 +1,4 @@
-//! Pure, I/O-free core of MacSync.
+//! Pure, I/O-free core of Alpine Sync.
 //!
 //! Everything in here is deterministic and side-effect free so that it can be
 //! covered by property-based tests: content hashes, entries, version vectors,
@@ -26,5 +26,5 @@ pub use vv::{Ordering as VvOrdering, VersionVector};
 pub type DeviceId = String;
 
 /// Protocol version spoken on the wire. Peers with a different major version
-/// refuse to talk to each other.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// refuse to talk to each other. 4: entries carry their lineage (`prev`).
+pub const PROTOCOL_VERSION: u32 = 4;

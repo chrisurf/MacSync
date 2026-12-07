@@ -4,7 +4,7 @@ members = ["crates/core", "crates/fs", "crates/gitaware", "crates/store", "crate
 
 [workspace.package]
 publish = false
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 repository = "https://github.com/chrisurf/MacSync"
 
@@ -26,19 +26,21 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 toml = "1"
 blake3 = "1"
 hex = "0.4"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 xattr = "1"
-filetime = "0.2"
 reflink-copy = "0.1"
 globset = "0.4"
 unicode-normalization = "0.1"
 libc = "0.2"
 snow = "0.10"
 spake2 = "0.4"
+chacha20poly1305 = "0.10"
+curve25519-dalek = "4"
+zeroize = "1"
 getrandom = "0.4"
 zstd = "0.14"
 notify = "8"
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 mdns-sd = "0.21"
 if-addrs = "0.15"
 clap = { version = "4", features = ["derive"] }

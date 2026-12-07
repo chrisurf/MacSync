@@ -39,7 +39,7 @@ fn repository_is_mirrored_with_uncommitted_work_and_no_history_changes() {
     assert_eq!(git(&a, &["log", "--format=%H %s"]), git(&b, &["log", "--format=%H %s"]));
     assert_eq!(read(&b, "build/out.bin"), "ignored artefact");
     assert_eq!(git(&b, &["diff", "--cached", "--name-only"]).trim(), "staged.txt");
-    // H2: MacSync never creates commits, refs, branches, stashes.
+    // H2: Alpine Sync never creates commits, refs, branches, stashes.
     assert_eq!(refs(&a), refs_before);
     assert_eq!(refs(&b), refs_before);
     p.assert_identical();
@@ -176,6 +176,236 @@ fn concurrent_commits_are_one_git_state_conflict() {
     assert!(p.b.store().conflicts(false).unwrap().iter().all(|c| c.class != "git-state"));
 }
 
+/// Like a `git pull` on both Macs before they synchronised, then a commit on
+/// one of them: both wrote the refs, but one Mac is only behind. That is a
+/// fast-forward, not a conflict.
+#[test]
+fn pull_on_both_and_commit_on_one_is_a_fast_forward() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("notes");
+    init_repo(&a);
+    p.sync();
+    let b = p.rb().join("notes");
+    let origin_dir = tempfile::tempdir().unwrap();
+    let origin = origin_dir.path().join("origin");
+    git(origin_dir.path(), &["clone", "-q", &a.display().to_string(), "origin"]);
+    fs::write(origin.join("server.md"), "from the server").unwrap();
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "-qm", "on the server"]);
+    let o = origin.display().to_string();
+    git(&a, &["pull", "-q", "--ff-only", &o, "main"]);
+    git(&b, &["pull", "-q", "--ff-only", &o, "main"]);
+    fs::write(a.join("note.md"), "written on A").unwrap();
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "on A"]);
+    let head_a = git(&a, &["rev-parse", "HEAD"]).trim().to_string();
+
+    p.sync();
+    for (e, w) in [(&p.a, &a), (&p.b, &b)] {
+        let open: Vec<_> = e.store().conflicts(false).unwrap();
+        assert!(open.is_empty(), "{open:?}");
+        assert_eq!(git(w, &["rev-parse", "HEAD"]).trim(), head_a);
+        assert_eq!(git(w, &["status", "--porcelain"]), "");
+        assert_fsck(w);
+    }
+    assert_eq!(read(&p.rb(), "notes/note.md"), "written on A");
+    p.assert_identical();
+}
+
+fn two_commits(dir: &std::path::Path) -> (String, String) {
+    init_repo(dir);
+    let first = git(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(dir.join("README.md"), "# demo, second version\n").unwrap();
+    git(dir, &["commit", "-qam", "second"]);
+    (first, git(dir, &["rev-parse", "HEAD"]).trim().to_string())
+}
+
+/// Looking at the past (`git checkout <commit>`) is not distributed: the
+/// other Mac keeps the current state, and its changes wait until a branch is
+/// checked out again here. Then everything continues without a conflict.
+#[test]
+fn checking_out_an_old_commit_is_not_distributed() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("notes");
+    let (first, second) = two_commits(&a);
+    p.sync();
+    let b = p.rb().join("notes");
+
+    git(&a, &["checkout", "-q", &first]);
+    assert_eq!(p.a.old_commit_checked_out("notes"), Some(first.clone()));
+    fs::write(b.join("from-b.md"), "written on B meanwhile").unwrap();
+    p.sync();
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]).trim(), second, "the old commit reached the other Mac");
+    assert_eq!(read(&p.rb(), "notes/README.md"), "# demo, second version\n");
+    assert!(!a.join("from-b.md").exists(), "written into the old checkout");
+
+    git(&a, &["checkout", "-q", "main"]);
+    assert_eq!(p.a.old_commit_checked_out("notes"), None);
+    p.sync();
+    for (e, w) in [(&p.a, &a), (&p.b, &b)] {
+        assert!(e.store().conflicts(false).unwrap().is_empty());
+        assert_eq!(git(w, &["rev-parse", "HEAD"]).trim(), second);
+        assert_fsck(w);
+    }
+    assert_eq!(read(&p.ra(), "notes/from-b.md"), "written on B meanwhile");
+    p.assert_identical();
+}
+
+/// Going back on a branch (`git reset --hard`) is a real change and is
+/// distributed like a commit.
+#[test]
+fn reset_on_a_branch_is_distributed() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("notes");
+    let (first, _) = two_commits(&a);
+    p.sync();
+    git(&a, &["reset", "-q", "--hard", &first]);
+    assert_eq!(p.a.old_commit_checked_out("notes"), None);
+    p.sync();
+    let b = p.rb().join("notes");
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]).trim(), first);
+    assert_eq!(read(&p.rb(), "notes/README.md"), "# demo\n");
+    p.assert_identical();
+}
+
+/// A repository that always sits on a commit (like a submodule) is
+/// synchronised as before, also when it moves to another commit.
+#[test]
+fn repository_that_always_sits_on_a_commit_is_synchronised() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("pinned");
+    let (first, second) = two_commits(&a);
+    git(&a, &["checkout", "-q", &second]);
+    p.sync();
+    let b = p.rb().join("pinned");
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]).trim(), second);
+    git(&a, &["checkout", "-q", &first]);
+    assert_eq!(p.a.old_commit_checked_out("pinned"), None);
+    p.sync();
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]).trim(), first);
+    p.assert_identical();
+}
+
+/// A commit on one Mac while the other staged something of its own: only the
+/// index is in conflict, the refs are a fast-forward. The behind Mac takes
+/// the commit at once and keeps its old index as a backup; what it staged
+/// stays in the working tree.
+#[test]
+fn index_staged_on_one_and_commit_on_other_is_a_fast_forward() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("notes");
+    init_repo(&a);
+    p.sync();
+    let b = p.rb().join("notes");
+
+    fs::write(a.join("note.md"), "written on A").unwrap();
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "on A"]);
+    let head_a = git(&a, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(b.join("draft.md"), "staged on B").unwrap();
+    git(&b, &["add", "draft.md"]);
+
+    // The commits arrive first; then pulls that fail after the fast-forward
+    // was decided (here: no room for A's index) are retried.
+    p.a.scan_all(false).unwrap();
+    p.b.scan_all(false).unwrap();
+    p.b.sync_from(&p.a, None, PullOptions::default()).unwrap();
+    p.b.pretend_free_space(0);
+    for _ in 0..3 {
+        p.b.sync_from(&p.a, None, PullOptions::default()).unwrap();
+    }
+    p.b.pretend_free_space(-1);
+
+    p.sync();
+    for (e, w) in [(&p.a, &a), (&p.b, &b)] {
+        let open: Vec<_> = e.store().conflicts(false).unwrap();
+        assert!(open.is_empty(), "{open:?}");
+        assert_eq!(git(w, &["rev-parse", "HEAD"]).trim(), head_a);
+        assert_fsck(w);
+    }
+    assert_eq!(read(&p.rb(), "notes/note.md"), "written on A");
+    assert_eq!(read(&p.rb(), "notes/draft.md"), "staged on B");
+    let saved: Vec<_> = fs::read_dir(p.b.conflict_root().join("notes"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("index-"))
+        .collect();
+    assert_eq!(saved.len(), 1, "B's index is kept");
+    let staged = std::process::Command::new("git")
+        .current_dir(&b)
+        .env("GIT_INDEX_FILE", saved[0].path().join("index"))
+        .args(["ls-files", "draft.md"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "draft.md");
+    p.assert_identical();
+}
+
+/// A Git state conflict recorded before the fast-forward existed is settled
+/// by it, even while a real conflict elsewhere keeps the unit from
+/// converging.
+#[test]
+fn old_git_state_conflict_is_settled_by_the_fast_forward() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("notes");
+    init_repo(&a);
+    fs::write(a.join("workspace.json"), "both").unwrap();
+    p.sync();
+    let b = p.rb().join("notes");
+
+    fs::write(a.join("note.md"), "written on A").unwrap();
+    git(&a, &["add", "note.md"]);
+    git(&a, &["commit", "-qm", "on A"]);
+    let head_a = git(&a, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(b.join("draft.md"), "staged on B").unwrap();
+    git(&b, &["add", "draft.md"]);
+    fs::write(a.join("workspace.json"), "A's layout").unwrap();
+    fs::write(b.join("workspace.json"), "B's layout").unwrap();
+    p.a.scan_all(false).unwrap();
+    let theirs = p.a.store().entry("notes", ".git/index").unwrap().unwrap().entry;
+    p.b.store().add_conflict("notes", ".git", "git-state", &[], &[theirs], "old").unwrap();
+
+    p.sync();
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]).trim(), head_a);
+    let open: Vec<_> = p.b.store().conflicts(false).unwrap().into_iter().map(|c| c.path).collect();
+    assert_eq!(open, vec!["workspace.json".to_string()]);
+}
+
+/// A second sync tool delivered the committed file to the other Mac before
+/// Alpine Sync, and an editor staged it there: same content, one fast-forward.
+#[test]
+fn commit_whose_files_arrived_and_were_staged_elsewhere_is_a_fast_forward() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("notes");
+    init_repo(&a);
+    p.sync();
+    let b = p.rb().join("notes");
+
+    fs::write(a.join("note.md"), "same on both").unwrap();
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "on A"]);
+    let head_a = git(&a, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(b.join("note.md"), "same on both").unwrap();
+    git(&b, &["add", "note.md"]);
+
+    p.sync();
+    for (e, w) in [(&p.a, &a), (&p.b, &b)] {
+        let open: Vec<_> = e.store().conflicts(false).unwrap();
+        assert!(open.is_empty(), "{open:?}");
+        assert_eq!(git(w, &["rev-parse", "HEAD"]).trim(), head_a);
+        assert_eq!(git(w, &["status", "--porcelain"]), "");
+        assert_fsck(w);
+    }
+    p.assert_identical();
+}
+
 #[test]
 fn gc_and_repack_converge_and_stay_valid() {
     require_git!();
@@ -280,4 +510,77 @@ fn hooks_are_synced_but_reported() {
     assert!(p.rb().join("app/.git/hooks/pre-commit").exists());
     let log = p.b.store().journal(0, Some("app"), 1000).unwrap();
     assert!(log.iter().any(|l| l.action == "warning" && l.path == ".git/hooks/pre-commit"));
+    assert!(!log.iter().any(|l| l.action == "warning" && l.path.ends_with(".sample")), "sample hooks are inert");
+}
+
+#[test]
+fn git_config_changes_are_reported() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("app");
+    init_repo(&a);
+    p.sync();
+    // A newly transferred repository (its own config, sample hooks) is no news.
+    let items = p.b.browse(None, None, "").unwrap();
+    assert_eq!(items.iter().find(|i| i.unit == "app").unwrap().git_notice, None);
+    let config = fs::read_to_string(a.join(".git/config")).unwrap();
+    write(&a, ".git/config", &format!("{config}[core]\n\tfsmonitor = /bin/true\n"));
+    p.sync();
+    assert!(fs::read_to_string(p.rb().join("app/.git/config")).unwrap().contains("fsmonitor"));
+    let log = p.b.store().journal(0, Some("app"), 1000).unwrap();
+    assert!(log.iter().any(|l| l.action == "warning" && l.path == ".git/config"));
+    // The manager shows it on the repository.
+    let items = p.b.browse(None, None, "").unwrap();
+    let app = items.iter().find(|i| i.unit == "app" && i.is_unit).unwrap();
+    assert_eq!(app.git_notice.as_ref().map(|n| n.path.as_str()), Some(".git/config"));
+}
+
+#[test]
+fn deleted_repository_stays_deleted() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("app");
+    init_repo(&a);
+    // Loose and packed objects, as in a real repository.
+    git(&a, &["gc", "-q"]);
+    write(&a, "loose.txt", "loose");
+    git(&a, &["add", "loose.txt"]);
+    git(&a, &["commit", "-qm", "loose"]);
+    p.sync();
+    let b = p.rb().join("app");
+    assert_fsck(&b);
+
+    // Moving the repository elsewhere removes it here as a whole.
+    fs::create_dir_all(p.ra().join("moved")).unwrap();
+    fs::rename(&a, p.ra().join("moved/app")).unwrap();
+    p.sync();
+    p.sync();
+    assert!(!a.exists());
+    assert!(!b.exists(), "left over on B: {:?}", snapshot(&b).keys().take(5).collect::<Vec<_>>());
+    assert_fsck(&p.rb().join("moved/app"));
+    p.assert_identical();
+}
+
+#[test]
+fn deleted_repository_is_not_restored_around_local_git_files() {
+    require_git!();
+    let p = Pair::new();
+    let a = p.ra().join("app");
+    init_repo(&a);
+    p.sync();
+    let b = p.rb().join("app");
+    // Never synchronised, so `.git` on B cannot be removed with the rest.
+    write(&b, ".git/fsmonitor--daemon/cookies/1", "");
+
+    fs::remove_dir_all(&a).unwrap();
+    p.sync();
+    p.sync();
+    // HEAD is gone: the repository was removed, not damaged. Its objects must
+    // not be restored from the trash (they would come back forever).
+    assert!(
+        !b.join(".git/objects").exists(),
+        "objects restored: {:?}",
+        snapshot(&b).keys().take(5).collect::<Vec<_>>()
+    );
+    assert!(!a.join(".git/objects").exists());
 }

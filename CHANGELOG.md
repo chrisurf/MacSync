@@ -1,6 +1,299 @@
 # Changelog
 
-## 0.4.0 – Duplikate finden (in Arbeit)
+## 0.5.0 (in Arbeit)
+
+**MacSync heisst jetzt Alpine Sync** – Teil der App-Familie von Alpine
+Perspective (Herausgeber), mit neuem Icon, Menüleisten-Symbol und den
+Farben der Familie. Der Installer `AlpineSync-0.5.0-arm64.pkg` ersetzt
+`MacSync.app`; beim ersten Start übernimmt Alpine Sync Konfiguration,
+Kopplung, Datenbank, offene Konflikte samt Ablage, Papierkorb, Logs und
+Einstellungen (verschieben statt kopieren, nie überschreibend, protokolliert
+in `migration.log`). Werkzeug `alpinesync`, Orte `~/.config/alpinesync`,
+`~/Library/Application Support/AlpineSync`, `.alpinesync` im Sync-Ordner;
+`MACSYNC_*`-Variablen gelten weiter. Siehe ADR-0013.
+
+**Beide Macs auf 0.5.0 aktualisieren:** Das Netzwerkprotokoll ist neu
+(Version 3). Eine bestehende Kopplung bleibt gültig; ein Mac mit 0.4 und einer
+mit 0.5 verbinden sich nicht miteinander.
+
+### Sicherheit
+- Fremde im Netz (Café, Hotel, Firmen-WLAN) bekommen keine Antwort mehr:
+  Noise KK statt XX, beide Macs kennen den Schlüssel des anderen aus der
+  Kopplung. Der Port ist nur offen, solange ein Mac gekoppelt ist
+- Verbindungsflut begrenzt: höchstens 4 Verbindungen im Handshake (die
+  älteste weicht, damit der eigene Mac durchkommt), 3 s Handshake, nach
+  5 Fehlschlägen 60 s Sperre je Adresse, höchstens 8 gekoppelte Verbindungen
+- Bonjour zeigt keine feste Geräte-ID mehr, sondern eine stündlich
+  wechselnde, die nur der gekoppelte Mac zuordnen kann; Hostname neutral
+- Kopplung: Daten (Name, Pfad, Version) verschlüsselt statt nur
+  signiert; beide Macs zeigen danach vier gleiche Wörter, die App speichert
+  erst nach „Ja, stimmt überein“. Ein Fremder mit falschen Codes beendet das
+  Kopplungsfenster nicht mehr (3 Versuche je Adresse, 10 insgesamt). Beim
+  Koppeln wird nur ein kurzer Name angekündigt („MacBook Pro“, einstellbar
+  unter Einstellungen → Gerät). `pair connect` liest den Code aus
+  `ALPINESYNC_PAIR_CODE` oder stdin statt aus der Befehlszeile
+- Neu (Standard aus): „In unbekannten Netzen unsichtbar“ – in Netzen, in
+  denen der andere Mac nie erreicht wurde, kein offener Port und keine
+  Ankündigung; „Diesem Netz vertrauen“ im Menü
+- Alpine Sync schreibt und löscht nur innerhalb des Sync-Ordners: nichts unter
+  einem Symlink, keine Einträge, die nicht angefragt wurden
+- Git-Aufrufe von Alpine Sync führen kein `core.fsmonitor` und keine Hooks
+  aus einer synchronisierten `.git/config` aus. Ändert der andere Mac
+  `.git/config` oder einen Hook, zeigt der Manager ein Schild am Repository
+- Geräteschlüssel: wird nicht geladen, wenn andere ihn lesen können oder
+  er manipuliert ist; nicht mehr in Time Machine; State-Verzeichnis 0700;
+  Schlüssel werden im Speicher genullt
+
+### Geändert
+- Manager, Rechtsklick: „Diesen Stand auf … übertragen“ und „Stand von …
+  übernehmen“ für Ordner, Repositorys und Dateien – der gewählte Mac gilt,
+  der andere übernimmt genau diesen Stand (abweichende Dateien ersetzt, nur
+  dort vorhandene entfernt, beides in dessen Alpine-Sync-Papierkorb), offene
+  Konflikte darin sind damit gelöst. Geht von beiden Macs aus
+  (`alpinesync overwrite <pfad> [--from-peer]`). Neuer Peer-Befehl `Win`
+- Manager: „Git-Hinweis ausblenden“ entfernt das orange Zeichen einer
+  geänderten `.git/config`; eine spätere Änderung zeigt es wieder
+- Einstellungen → Ordner: Build- und Paketordner je Sprache abschaltbar
+  (Node.js, Python, Rust, Swift/Xcode, Go, Terraform), Standard: nicht
+  synchronisiert – sie lassen sich auf jedem Mac neu installieren oder bauen.
+  Mehrdeutige Namen nur mit Projektdatei (`target` neben `Cargo.toml`,
+  `vendor` neben `go.mod`). Git-Ordner eigener Schalter, Standard an.
+  Ausschließen löscht nie: die Dateien bleiben auf beiden Macs, sie werden
+  nur nicht mehr abgeglichen, auch nicht von einem Mac, der sie noch
+  synchronisiert
+- Manager: Ordner über Repositorys zeigen deren Änderungen (vorher
+  „Synchron“ oben, „Änderungen“ eine Ebene tiefer)
+- Ändert sich eine Datei auf dem anderen Mac während der Übertragung (Build
+  schreibt neu), wird nur sie ausgelassen und der Rest übernommen; sie folgt
+  2 s später. In `.git` bleibt das Repository zusammen
+- Index-Zugriffe in Abschnitten von 5 000 Einträgen: Status und Anfragen
+  des anderen Macs warten nicht mehr auf große Scans
+- Daemon öffnet den Port vor dem Start-Scan (vorher bis zu einer Minute
+  unerreichbar); Bonjour bevorzugt IPv4 (verschenkte ~10 s mit
+  „No route to host“ auf IPv6-Link-Local)
+- Diagnose für beide Macs: jeder Daemon schreibt Ereignisse mit Dauer
+  (Scan, Übernahme mit Phasen, langsame Anfragen von App und anderem Mac,
+  Wartezeit und Haltezeit der Index-Sperre mit Codestelle, Verbindungen und
+  Abweisungen, Zustand jede Minute) nach `events.jsonl`. `alpinesync diag` und
+  Menü „Diagnose beider Macs sichern“ holen die Ereignisse des anderen Macs
+  über die gekoppelte Verbindung dazu (neuer Befehl `Diag`, ohne Index-Zugriff,
+  ältere Builds antworten mit Fehler) und zeigen beide auf einer Zeitachse
+  mit ausgeglichenem Uhrversatz. Analyse und Plan: docs/analyse-robustheit.md
+- Synchronisations-Manager arbeitet wie ein Dateimanager: Liste und Baum
+  kommen direkt von der Platte und stehen sofort – auch ohne laufende
+  Synchronisation oder Verbindung, mit allen Ordnern und Dateien (auch
+  neuen, noch nicht erfassten). Der Status folgt in zwei Schritten (erst
+  dieser Mac, dann der andere) mit „Status wird geladen …“; nur dort
+  Vorhandenes erscheint ausgegraut. Hinweise und Fehler in einer schmalen
+  Leiste statt anstelle der Liste. Doppelklick/↩/⌘↓ öffnet Dateien mit dem
+  Standardprogramm, ⌘↑ geht nach oben, neu: „Pfad kopieren“
+- IPC `browse` mit `path` (relativ zum Sync-Ordner) und `local`; wartet nie
+  auf den anderen Mac
+- Nur noch eine Alpine Sync gleichzeitig: eine zweite Kopie holt die laufende
+  nach vorn und beendet sich. Liegt die gestartete App nicht in „Programme“,
+  fragt sie, ob die installierte geöffnet werden soll (mit beiden Versionen)
+- Versionen sichtbar: Menü und Manager-Fußzeile zeigen „Alpine Sync 0.5.0
+  (0309498)“. Läuft nach einem Update noch die alte
+  Synchronisation, ersetzt die App sie von selbst durch die neue. Builds mit
+  demselben Protokoll arbeiten ohne Hinweis zusammen
+- Manager: läuft die Synchronisation nicht, startet „Synchronisation
+  starten“ sie direkt aus der Hinweisleiste
+- Ordnerabgleich: statt Aktions-Markierung je Zeile zwei Spalten mit
+  Häkchen „Kopieren“ und „Verschieben“ (bei „in ALT neuer“/„unklar“ heißt
+  „Kopieren“: ALT-Fassung übernehmen). Das Häkchen im Spaltenkopf wählt alle
+  sichtbaren Zeilen (keine/einige/alle), Leertaste setzt „Kopieren“ für die
+  Auswahl. Dateien in einem gewählten Ordner zeigen „mit Ordner“, gewählte
+  Einträge ab 1 GB sind orange markiert
+
+- Protokoll (`alpinesync log`, „Protokoll anzeigen“) wird standardmässig 7
+  statt 90 Tage aufbewahrt; einstellbar unter Einstellungen →
+  Synchronisation → „Protokoll aufbewahren“ (gilt sofort, ältere Einträge
+  werden gelöscht). Bestehende Konfigurationen behalten ihren Wert
+  (`journal_retention_days` in `[sync]`)
+- Manager: der Status des anderen Mac kommt über eine eigene Verbindung und
+  wartet nicht mehr hinter einer laufenden Übertragung („Status wird
+  geladen …“ hing im WLAN oft lange)
+- Neu: Rechtsklick → „Als Nächstes synchronisieren“ zieht Ordner oder
+  Dateien vor; ihr Repository kommt direkt nach dem, das gerade übertragen
+  wird, auf beiden Macs. Ein blauer Pfeil markiert, was vorgezogen ist.
+  Auf der Befehlszeile: `alpinesync first <pfad>`
+- Große Übertragungen laufen über bis zu 4 Verbindungen gleichzeitig (je
+  32 MB ausstehend eine weitere); kleine bleiben bei einer. Bricht eine
+  zusätzliche Verbindung ab, übernehmen die anderen ihren Teil
+- Manager: In einem unbekannten Netz erklärt die Hinweisleiste, warum die
+  Macs sich nicht finden, mit Knopf „Diesem Netz vertrauen“
+- Obsidian-Fensterlayout (`.obsidian/workspace.json`) und
+  Plugin-Einstellungen (`.obsidian/plugins/*/data.json`) werden nicht mehr
+  zum Konflikt: jeder Mac schreibt sie bei jedem Klick neu, deshalb gewinnt
+  bei Änderungen auf beiden Macs die zuletzt geänderte Fassung, die andere
+  kommt in den Alpine-Sync-Papierkorb. Liste in der Config: `newer_wins`
+  (Globs wie `excludes`). Für einen ganzen Ordner: `alpinesync prefer <ordner>
+  newer`. Offene Konflikte dieser Dateien erledigen sich beim nächsten
+  Abgleich
+- Alpine-Sync-Papierkorb begrenzt nach Alter **und** Größe, was zuerst greift:
+  Standard 7 Tage (bisher 14) und höchstens 1 GB, darüber gehen die
+  ältesten Fassungen zuerst (`trash_retention_days`, `trash_max_gb`, 0 =
+  unbegrenzt; beides unter Einstellungen → Synchronisation). Aufgeräumt wird
+  direkt nach jedem Abgleich, nicht nur stündlich – ein wiederholt
+  gerendertes Projekt füllte die Platte sonst binnen Stunden (41,5 GB).
+  Passt ein Abgleich nicht auf die Platte, gehen ebenfalls zuerst die
+  ältesten Fassungen. Neu: „Papierkorb leeren …“ in den Einstellungen und
+  `alpinesync trash empty`. Eine Config mit `trash_retention_days = 14` behält
+  die 14 Tage, bis man sie ändert; die Größengrenze gilt sofort
+- Jedes Fenster nennt im Titel den Mac („Alpine Sync – Konflikte · MacBook
+  Pro M3 CH“), damit Screenshots beider Macs auseinanderzuhalten sind
+- Manager, pausiert: Hinweis „Synchronisation pausiert“ mit Knopf
+  „Fortsetzen“ statt „anderer Mac nicht erreichbar“ – ein pausierter Mac
+  fragt den anderen nicht ab
+
+### Abhängigkeiten
+- Alle Crates aktualisiert (statt der Dependabot-PRs #9, #10, #15): u. a.
+  rusqlite 0.41 mit SQLite 3.54.1 (behebt RUSTSEC-2026-0459, nicht
+  initialisierter Speicher bei fremder `-wal`-Datei), sysinfo 0.40, snow
+  0.10.3 mit curve25519-dalek 5.1; `pin-project-lite` 0.2.17 war gezogen
+  (yanked). `filetime` entfällt, Zeitstempel setzt jetzt die Standardbibliothek
+- RUSTSEC-2026-0620 (curve25519-dalek 4.1.3 über spake2) in `deny.toml`
+  begründet ausgenommen: betrifft nur das AVX-512-Backend, das 4.x nur mit
+  Nightly-Compiler baut
+- Dependabot-Versions-PRs abgeschaltet (`open-pull-requests-limit: 0`);
+  Updates kommen gebündelt mit `make update-deps`
+
+### Behoben
+- Commit auf einem Mac, während auf dem anderen etwas gestaged war (ein
+  Editor oder Plugin staged Dateien, die ein zweites Sync-Werkzeug schon
+  gebracht hat): der ganze Git-Zustand blieb als Konflikt hängen, obwohl
+  der andere Mac nur zurücklag. Jetzt bestimmen die Refs die Richtung, der
+  Index folgt; der zurückliegende Mac übernimmt den Commit sofort und legt
+  seinen bisherigen Index einmal in der Konfliktablage ab (`index-…`).
+  Ein schon gespeicherter Git-Zustand-Konflikt erledigt sich damit von
+  selbst. Wartet der Git-Zustand auf die Commits, geht es nach 2 s weiter
+  statt erst mit der nächsten Runde
+- Ordner, der auf diesem Mac keinen Platz hat, blieb stumm „nicht
+  abgeglichen“: der Grund stand nur im Protokoll. Jetzt zeigen Menü
+  („⚠︎ Photos: zu wenig Speicher – nötig 141 GB, frei 15 GB …“), eine
+  Mitteilung und `alpinesync status` (Zustand `no space`) an, wie viel fehlt.
+  Sobald Platz frei ist, geht es von selbst weiter
+- `.git/gk/config` (GitLens/GitKraken schreibt dort bei jedem Zugriff
+  Zeitstempel) wurde zum Konflikt, sobald das Repo auf beiden Macs offen
+  war. Jetzt wie `FETCH_HEAD` flüchtig: eine Seite gewinnt, ohne Rückfrage
+- Speicherplatz-Prüfung zählte auch Inhalte, die dieser Mac schon hat und
+  nur klont (eine kopierte Datei, ein Ordner aus einem anderen
+  Sync-Ordner): der Ordner blieb „zu wenig Speicher“, obwohl nichts zu
+  übertragen war. Jetzt zählt nur, was über das Netz kommt
+- App blieb nach dem Start bei „Startet …“ stehen, sobald der Status
+  größer als 64 KB war (viele Ordner): die Ausgabe des Hilfsprogramms wurde
+  erst nach seinem Ende gelesen, es wartete aber auf den Leser. Ausgabe wird
+  jetzt während des Laufs gelesen
+- Alte Fassung, von einem anderen Werkzeug zurückgeschrieben, ist kein
+  Konflikt mehr: Jede Datei merkt sich ihre letzten Inhalte. Schreibt ein
+  zweites Sync-Programm (etwa ein Obsidian-Plugin) oder eine Wiederherstellung
+  auf einem Mac eine frühere Fassung mit ihrer alten Zeit zurück, während der
+  andere Mac schon weiter ist, gewinnt die neuere Fassung auf beiden Macs.
+  Eine alte Fassung mit neuer Zeit (`git reset`, bewusstes Zurückholen) bleibt
+  eine echte Änderung. **Protokoll 4:** beide Macs gleichzeitig aktualisieren.
+- Zeitreise in Git wird nicht verteilt: Wer in einem Repository einen
+  älteren Commit auscheckt (`git checkout <commit>`), um in die Vergangenheit
+  zu schauen, dreht damit nicht mehr den anderen Mac zurück. Alpine Sync hält das
+  Repository an – nichts wird verteilt, nichts hineingeschrieben – und zeigt
+  das im Menü und im Synchronisations-Manager („Alter Stand ausgecheckt“).
+  Sobald wieder ein Branch ausgecheckt ist, geht es ohne Konflikt weiter.
+  `git reset` auf einem Branch bleibt eine echte Änderung und wird verteilt;
+  Repositories, die immer auf einem Commit stehen (Submodule), laufen wie
+  bisher.
+- Git-Zustand heilt sich selbst: Haben beide Macs HEAD oder Branches
+  geschrieben (etwa `git pull` auf beiden, dann ein Commit auf einem), ist
+  aber der eine Stand nur ein Vorgänger des anderen, übernimmt Alpine Sync den
+  neueren ohne Konflikt. Fehlen die neuen Commits noch, wartet der Git-Zustand
+  auf den nächsten Abgleich. Echte Verzweigungen bleiben ein Konflikt.
+- Ein neuer Ordner, den der andere Mac gerade erst zu holen beginnt, steht
+  im Synchronisations-Manager nicht mehr als „Wird hier gelöscht“. Gelöscht
+  heißt nur noch, was der andere Mac wirklich gelöscht hat.
+- Menü zeigt klar, ob die Synchronisation läuft, pausiert oder gestoppt ist
+  (eigene erste Zeile), und darunter, was gerade passiert. „Wird
+  synchronisiert …“ erscheint nur noch, während Alpine Sync wirklich erfasst oder
+  abgleicht; Ordner, die nur noch nicht abgeglichen sind, werden als solche
+  gezählt, einzeln pausierte Ordner eigens genannt. Vorher stand dort
+  dauerhaft „Wird synchronisiert …“, sobald irgendein Ordner abwich
+- Git-Repositories in einem nicht synchronisierten Build-Ordner (z. B.
+  `.build/checkouts/…`), die schon vorher bekannt waren, werden vergessen
+  (Dateien bleiben). Sie wurden halb behandelt und galten für immer als
+  „nicht synchron“
+- Verschobene oder umbenannte Ordner und Repositories werden nicht neu
+  übertragen: Der andere Mac nimmt den Inhalt aus seinem Alpine-Sync-Papierkorb
+  (APFS-Klon), statt ihn erneut zu laden. 2 GB dauern Sekunden statt Minuten
+- Git-Repositories in einem verschobenen Ordner werden sofort als gelöscht
+  erfasst. macOS meldet beim Verschieben nur den Ordner selbst; die Repos
+  darin blieben bis zur Nachkontrolle (bis zu 10 Minuten) auf dem anderen Mac
+  stehen und mit ihnen der alte Ordner
+- Gelöschte Dateien kommen nicht zurück, wenn der andere Mac sie mit gleichem
+  Inhalt unabhängig selbst angelegt hatte. Eine Löschung merkt sich, was sie
+  gelöscht hat, und gewinnt gegen eine identische Kopie; gegen eine andere
+  Fassung gewinnt weiter die Änderung
+- Keine Endlosschleife mehr bei Einheiten, die nicht abgleichbar sind (offene
+  Konflikte): Ein Mac meldet dem anderen nur noch Abgleiche, die etwas
+  geändert haben. Das spart Rechenzeit auf beiden Macs
+- Ein auf einem Mac gelöschter Ordner wird auf dem anderen als Ganzes
+  gelöscht, auch mit Build-Ordnern (`target`, `node_modules`, …), `.DS_Store`
+  und anderem, was nie synchronisiert wird – alles in den Alpine-Sync-Papierkorb.
+  Vorher blieb er mit diesen Resten stehen. Neue, noch nicht übertragene
+  Arbeit darin bleibt erhalten
+- Ein Build-Ordner bleibt einer, wenn seine Projektdatei gelöscht wird
+  (`target/CACHEDIR.TAG`, `.build/workspace-state.json`, `Pods/Manifest.lock`,
+  `vendor/modules.txt`). Vorher galt `target` ohne `Cargo.toml` als normaler
+  Ordner und wurde zum anderen Mac übertragen
+- Ein verschobenes oder gelöschtes Repository blieb als `.git/objects` stehen
+  und ließ sich nicht mehr löschen: MacSyncs eigene `index.lock` hielt `.git`
+  belegt, und `git fsck` auf dem Rest („not a git repository“) holte die
+  Objekte aus dem Papierkorb zurück – auf beiden Macs im Wechsel. Leere Ordner
+  werden nach dem Freigeben der Sperre entfernt; ohne `.git/HEAD` gilt das
+  Repository als entfernt, nicht als beschädigt
+- Ausschluss per Muster (`excludes = ["**/target"]`) wertete die Dateien im
+  ausgeschlossenen Ordner beim nächsten Scan als gelöscht und hätte sie auf
+  dem anderen Mac gelöscht; jetzt werden sie nur vergessen
+- Träge Synchronisation in Ordnern mit sehr vielen gelöschten Dateien (z. B.
+  nach `cargo clean`): Scan, Prüfbaum und Planung laden nur noch vorhandene
+  Dateien, gelöschte Einträge nur Pfad für Pfad. Eine Änderung in einem
+  Ordner mit 400 000 gelöschten Einträgen: Scan 0,8 → 0,2 s, Übernahme auf
+  dem anderen Mac 1,3 → 0,35 s
+- Sender blockierte minutenlang: tauchte ein Ordner (z. B. `target`) nur auf
+  einem Mac auf, tauschten beide den ganzen Teilbaum samt Hunderttausender
+  gelöschter Einträge aus und hielten dabei die Datenbank gesperrt – der
+  andere Mac bekam keine Antwort („too many connections“), die App keinen
+  Status. Jetzt werden nur einzelne Pfade abgeglichen (gleiches Protokoll):
+  2,1 s → 0,11 s im Test mit 400 000 gelöschten Einträgen
+- Nach einem Update hing die alte Synchronisation teils minutenlang weiter
+  („Daemon antwortet nicht“, „läuft noch mit …“): sie beendet sich jetzt nach
+  höchstens 2 s; eine unterbrochene Übernahme wird beim nächsten Start
+  abgeschlossen
+- Konflikt lösen in einem sehr großen Ordner (Hunderttausende Einträge, z. B.
+  nach `cargo clean`) dauerte Sekunden bis Minuten: Alpine Sync erfasst dabei nur
+  noch die betroffenen Dateien statt den ganzen Ordner zweimal zu scannen
+
+- Daemon antwortete nach dem Start mit großer Datenbank minutenlang nicht
+  („Der Daemon antwortet nicht“, „Startet …“): Jede Statusabfrage zählte
+  alle Einträge neu und hielt dabei die Datenbank fest; die App fragte jede
+  Sekunde nach und startete bei Zeitüberschreitung zusätzlich
+  `alpinesync status`, sodass sich Hunderte Anfragen stauten. Jetzt: Zählung
+  zwischengespeichert und im Hintergrund auf eigener Verbindung, höchstens
+  16 gleichzeitige Anfragen am Steuer-Socket (darüber sofort „busy“), die
+  App fragt erst nach, wenn die vorige Antwort da ist
+- Ersetzte der andere Mac einen Ordner durch einen Symlink, löschte Alpine Sync
+  die alten Dateien am Ziel des Symlinks, also außerhalb des Sync-Ordners
+- Git-Beispiel-Hooks (`*.sample`) erzeugen keine Protokollwarnungen mehr
+- Synchronisations-Manager „hing“ und zeigte „0 Einträge · alles synchron“
+  mit „Die Daten konnten nicht geöffnet werden, da sie nicht das korrekte
+  Format haben“: eine Zeitüberschreitung der Daemon-Anfrage wurde als
+  kaputtes JSON gemeldet und ersetzte die Liste. Jetzt: „Der Daemon
+  antwortet nicht (Zeitüberschreitung)“, die Liste bleibt
+- Fortschritt: steht die Übertragung, heisst es „Übertragung angehalten –
+  anderer Mac antwortet nicht“ statt einer absurden Restzeit („noch ca.
+  29'055h 5min“)
+- Synchronisations-Manager: Git-Repositories direkt in einem Ordner (z. B.
+  `chrisurf/Alpine Sync`) fehlten in der Liste und im Baum; zu sehen waren nur
+  die losen Dateien daneben, eine Ebene tiefer stimmte es. Synchronisiert
+  wurden sie trotzdem. Ursache: Präfix `chrisurf//` beim Suchen der Einheiten
+
+## 0.4.0 – Duplikate finden, Ordnerabgleich (2026-10-27)
 
 ### Hinzugefügt
 - `macsync dupes <Ordner> [<Ordner2>]` (`make dupes DIR=…`): findet Ordner und

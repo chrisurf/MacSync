@@ -1,12 +1,12 @@
 [package]
 name = "macsync-cli"
-description = "The macsync command line tool"
+description = "The alpinesync command line tool"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "macsync"
+name = "alpinesync"
 path = "src/main.rs"
 
 [dependencies]

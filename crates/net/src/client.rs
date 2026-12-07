@@ -4,7 +4,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use macsync_core::proto::{DirListing, Request, Response, UnitRoot};
 use macsync_core::{Entry, Hash, PROTOCOL_VERSION};
 use macsync_engine::PeerApi;
@@ -58,6 +58,9 @@ impl HelloInfo {
     }
 }
 
+/// Calls to the peer taking longer are recorded (telemetry).
+const SLOW_CALL: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub struct NetPeer {
     addr: SocketAddr,
     identity: Identity,
@@ -82,6 +85,14 @@ impl NetPeer {
         }
     }
 
+    /// A second, independent connection to the same peer (requests on one
+    /// never wait for the other).
+    pub fn sibling(&self) -> NetPeer {
+        let mut p = NetPeer::new(self.addr, self.identity.clone(), self.expected.clone(), self.hello.clone());
+        p.timeout = self.timeout;
+        p
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -97,7 +108,7 @@ impl NetPeer {
         }
         let tcp = TcpStream::connect_timeout(&self.addr, Duration::from_secs(5)).map_err(|e| {
             let hint = if e.raw_os_error() == Some(EHOSTUNREACH) {
-                " – on macOS this usually means the Local Network privacy check blocked MacSync: \
+                " – on macOS this usually means the Local Network privacy check blocked Alpine Sync: \
                  run the daemon from Terminal.app (see docs/getting-started-mac.md) or allow it under \
                  System Settings → Privacy & Security → Local Network"
             } else {
@@ -105,22 +116,22 @@ impl NetPeer {
             };
             anyhow!("connect {}: {e}{hint}", self.addr)
         })?;
-        let mut s = SecureStream::connect(tcp, &self.identity, self.timeout)?;
-        if s.remote_static() != self.expected.as_slice() {
-            bail!("peer at {} presented an unknown key (device {})", self.addr, crate::device_id(s.remote_static()));
-        }
+        let mut s = SecureStream::connect(tcp, &self.identity, &self.expected, self.timeout).with_context(|| {
+            format!(
+                "peer at {} did not complete the handshake: another device, not paired with this Mac, \
+                 or a Mac still on MacSync or an older Alpine Sync (update both Macs to the same version)",
+                self.addr
+            )
+        })?;
         s.send(&macsync_core::codec::encode(&self.hello.request())?)?;
         match macsync_core::codec::decode::<Response>(&s.recv()?)? {
             Response::Hello { device, name, protocol, arch, root, version } => {
                 if protocol != PROTOCOL_VERSION {
                     bail!("peer speaks protocol {protocol}, expected {PROTOCOL_VERSION}");
                 }
+                // Builds with the same protocol work together; only for the log.
                 if version != self.hello.version {
-                    tracing::warn!(
-                        local = %self.hello.version,
-                        peer = %version,
-                        "peer runs a different MacSync build; update both Macs (make update)"
-                    );
+                    tracing::debug!(local = %self.hello.version, peer = %version, "peer runs another build");
                 }
                 *self.remote.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(HelloInfo { device, name, arch, root, version });
@@ -134,6 +145,20 @@ impl NetPeer {
     /// Send one request; reconnects once on transport errors (all requests are
     /// idempotent).
     pub fn call(&self, req: &Request) -> Result<Response> {
+        let t = std::time::Instant::now();
+        let r = self.call_inner(req);
+        let took = t.elapsed();
+        if took >= SLOW_CALL || r.is_err() {
+            macsync_engine::telemetry::event(
+                "peer-call",
+                serde_json::json!({"req": req.name(), "ms": macsync_engine::telemetry::ms(took),
+                                   "error": r.as_ref().err().map(|e| format!("{e:#}"))}),
+            );
+        }
+        r
+    }
+
+    fn call_inner(&self, req: &Request) -> Result<Response> {
         let payload = macsync_core::codec::encode(req)?;
         let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         for attempt in 0..2 {
@@ -172,6 +197,29 @@ impl NetPeer {
 
     pub fn notify_changed(&self, units: Vec<String>) -> Result<()> {
         self.call(&Request::Changed { units })?;
+        Ok(())
+    }
+
+    pub fn prioritize(&self, units: Vec<String>) -> Result<()> {
+        self.call(&Request::Prioritize { units })?;
+        Ok(())
+    }
+
+    /// The peer's diagnostic events since `since_ms` (peer clock) and the
+    /// estimated offset of its clock (peer minus local, ms).
+    pub fn diag(&self, since_ms: i64, max: u32) -> Result<(i64, Vec<String>)> {
+        let t1 = macsync_engine::telemetry::now_ms();
+        let r = self.call(&Request::Diag { since_ms, max })?;
+        let t4 = macsync_engine::telemetry::now_ms();
+        match r {
+            Response::Diag { now_ms, events } => Ok((now_ms - (t1 + t4) / 2, events)),
+            other => bail!("unexpected response {other:?}"),
+        }
+    }
+
+    /// Ask the peer to make its state of `prefix` in `unit` win.
+    pub fn win(&self, unit: &str, prefix: &str) -> Result<()> {
+        self.call(&Request::Win { unit: unit.to_string(), prefix: prefix.to_string() })?;
         Ok(())
     }
 
@@ -221,5 +269,8 @@ impl PeerApi for NetPeer {
             Response::BlobRange(b) => Ok(b),
             r => unexpected(r),
         }
+    }
+    fn lanes(&self, n: usize) -> Vec<Box<dyn PeerApi + Send + Sync>> {
+        (0..n).map(|_| Box::new(self.sibling()) as Box<dyn PeerApi + Send + Sync>).collect()
     }
 }

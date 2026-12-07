@@ -1,9 +1,12 @@
 name: CI
 
+# AUTOMATIC RUNS SWITCHED OFF (GitHub Actions budget). Only a manual start
+# via "Run workflow" remains; to switch back on, uncomment the triggers.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  # pull_request:
 
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 //! Capturing local state: scan a unit, hash what changed, bump version vectors,
 //! write tombstones.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use anyhow::Result;
 use macsync_core::entry::ROOT_UNIT;
@@ -46,7 +46,36 @@ impl Engine {
     }
 
     pub(crate) fn scan_unit_locked(&self, unit: &str, opts: &ScanOptions<'_>) -> Result<ScanReport> {
+        let t = std::time::Instant::now();
+        let r = self.scan_unit_inner(unit, opts);
+        let took = t.elapsed();
+        match &r {
+            Ok(rep) if took.as_millis() >= 100 || rep.changed > 0 || rep.deferred.is_some() => {
+                crate::telemetry::event(
+                    "scan",
+                    serde_json::json!({"unit": unit, "ms": crate::telemetry::ms(took), "changed": rep.changed,
+                                       "hashed": rep.hashed, "full": opts.full, "deferred": rep.deferred}),
+                );
+            }
+            Err(e) => crate::telemetry::event(
+                "scan",
+                serde_json::json!({"unit": unit, "ms": crate::telemetry::ms(took), "error": format!("{e:#}")}),
+            ),
+            _ => {}
+        }
+        r
+    }
+
+    fn scan_unit_inner(&self, unit: &str, opts: &ScanOptions<'_>) -> Result<ScanReport> {
         let root = &self.cfg.root;
+        if self.unit_excluded(unit) {
+            // Forgotten like any excluded path: no tombstones, files stay.
+            if self.store().unit(unit)?.is_some() {
+                self.store().retire_unit(unit)?;
+                let _ = self.store().log(unit, "skip", "", "inside a folder that is not synchronised", "");
+            }
+            return Ok(ScanReport { unit: unit.to_string(), ..Default::default() });
+        }
         let known = self.store().unit(unit)?;
         let kind = scan::unit_kind_on_disk(root, unit).or(known.as_ref().map(|u| u.kind)).unwrap_or(UnitKind::Folder);
         if known.as_ref().is_none_or(|u| u.kind != kind) {
@@ -56,6 +85,16 @@ impl Engine {
         let unit_dir = macsync_fs::unit_dir(root, unit);
 
         if kind == UnitKind::Git {
+            if let Some(commit) = self.old_commit_checked_out(unit) {
+                let short = &commit[..commit.len().min(7)];
+                self.log_skip_once(
+                    unit,
+                    "",
+                    &format!("older commit {short} checked out: not distributed until a branch is checked out again"),
+                );
+                report.root = known.and_then(|u| u.root).unwrap_or_default();
+                return Ok(report);
+            }
             let g = self.gate.check(&unit_dir);
             if !g.is_open() {
                 report.deferred = Some(g.describe());
@@ -77,8 +116,20 @@ impl Engine {
             self.log_skip_once(unit, p, reason);
         }
 
-        let prev: HashMap<String, Stored> =
-            self.store().entries(unit)?.into_iter().map(|s| (s.entry.path.clone(), s)).collect();
+        // Live entries in bulk; tombstones only for paths that exist again
+        // (a unit can hold hundreds of thousands of them).
+        let mut prev: HashMap<String, Stored> =
+            self.live_entries(unit)?.into_iter().map(|s| (s.entry.path.clone(), s)).collect();
+        {
+            let store = self.store();
+            let new: Vec<&String> =
+                res.items.iter().map(|s| &s.path).filter(|p| !prev.contains_key(*p) && !in_nested(p)).collect();
+            for p in new {
+                if let Some(t) = store.entry(unit, p)? {
+                    prev.insert(p.clone(), t);
+                }
+            }
+        }
 
         // Hard link groups: leader = lexicographically smallest path.
         let mut groups: BTreeMap<(u64, u64), Vec<&str>> = BTreeMap::new();
@@ -136,11 +187,12 @@ impl Engine {
                     }
                     let mut vv = o.entry.vv.clone();
                     vv.increment(me);
-                    Some(Stored { entry: Entry { vv, ..entry }, disk: s.disk.clone(), stat, changed_ms: now })
+                    let prev = Entry::lineage_after(&o.entry);
+                    Some(Stored { entry: Entry { vv, prev, ..entry }, disk: s.disk.clone(), stat, changed_ms: now })
                 }
                 Some(o) => {
                     // Same state. Refresh stat cache, bytes hash (index) and mtime silently.
-                    let e = Entry { vv: o.entry.vv.clone(), ..entry };
+                    let e = Entry { vv: o.entry.vv.clone(), prev: o.entry.prev.clone(), ..entry };
                     if e != o.entry || o.disk != s.disk || o.stat != stat {
                         writes.push(Stored { entry: e, disk: s.disk.clone(), stat, changed_ms: o.changed_ms });
                     }
@@ -158,7 +210,9 @@ impl Engine {
             if seen.contains(p.as_str()) || o.entry.deleted {
                 continue;
             }
-            let excluded = self.cfg.excludes.is_excluded(&macsync_fs::root_rel(unit, p), rpath::file_name(p))
+            // The whole path: a file below a folder excluded since the last
+            // scan is forgotten, never turned into a deletion for the peer.
+            let excluded = self.cfg.excludes.is_excluded_path(&macsync_fs::root_rel(unit, p))
                 || (kind == UnitKind::Git && gitpath::is_excluded(p));
             if excluded || in_nested(p) {
                 forget.push(p.clone());
@@ -168,7 +222,7 @@ impl Engine {
             vv.increment(me);
             report.changed += 1;
             writes.push(Stored {
-                entry: Entry::tombstone(p, o.entry.kind, vv),
+                entry: Entry::deletion_of(&o.entry, vv),
                 disk: o.disk.clone(),
                 stat: StatCache::default(),
                 changed_ms: now,
@@ -190,15 +244,31 @@ impl Engine {
             }
         }
 
+        // In pages: a scan after a build writes tens of thousands of rows,
+        // and status and peer requests must not wait for all of them. Each
+        // row is the state on disk, so a crash between pages loses nothing
+        // (the next scan writes the rest).
+        for chunk in writes.chunks(crate::STORE_PAGE) {
+            self.store().atomically(|st| {
+                for w in chunk {
+                    st.put_entry(unit, w)?;
+                }
+                Ok(())
+            })?;
+        }
+        // Forgetting is paged too: switching off build folders drops tens of
+        // thousands of rows at once.
+        for chunk in forget.chunks(crate::STORE_PAGE) {
+            self.store().atomically(|st| {
+                for p in chunk {
+                    st.remove_entry(unit, p)?;
+                }
+                Ok(())
+            })?;
+        }
         {
             let store = self.store();
             store.atomically(|st| {
-                for w in &writes {
-                    st.put_entry(unit, w)?;
-                }
-                for p in &forget {
-                    st.remove_entry(unit, p)?;
-                }
                 if report.changed > 0 {
                     st.log(unit, "capture", "", "local change", &format!("{} entries changed", report.changed))?;
                 }
@@ -216,6 +286,128 @@ impl Engine {
         }
         report.root = self.invalidate_tree(unit)?;
         report.nested = res.nested_units.iter().map(|n| macsync_fs::root_rel(unit, n)).collect();
+        // Moving a folder reports only the folder itself: repositories inside
+        // that vanished with it must be captured too, or the other Mac keeps
+        // them (and with them the folder).
+        for n in nested_known {
+            if !report.nested.contains(&n) && std::fs::symlink_metadata(macsync_fs::unit_dir(root, &n)).is_err() {
+                report.nested.push(n);
+            }
+        }
+        Ok(report)
+    }
+
+    /// Capture only `paths` of `unit` (unit lock held). Resolving a conflict
+    /// touches a handful of paths; a full scan of a unit with hundreds of
+    /// thousands of entries would take seconds. Directories and hard links
+    /// depend on more than their own path: then the whole unit is scanned.
+    /// The tree is not recomputed; the caller does that once at the end.
+    pub(crate) fn capture_paths_locked(&self, unit: &str, paths: &[String]) -> Result<ScanReport> {
+        let Some(known) = self.store().unit(unit)? else {
+            return self.scan_unit_locked(unit, &ScanOptions::default());
+        };
+        let kind = known.kind;
+        let mut report = ScanReport { unit: unit.to_string(), ..Default::default() };
+        let unit_dir = macsync_fs::unit_dir(&self.cfg.root, unit);
+        if kind == UnitKind::Git {
+            let g = self.gate.check(&unit_dir);
+            if !g.is_open() {
+                report.deferred = Some(g.describe());
+                return Ok(report);
+            }
+        }
+        let oid_len = if kind == UnitKind::Git {
+            macsync_gitaware::resolve_git_dir(&unit_dir).map(|g| macsync_gitaware::object_id_len(&g)).unwrap_or(20)
+        } else {
+            20
+        };
+        let now = macsync_fs::time::now_ms();
+        let me = self.cfg.device.as_str();
+        let mut writes: Vec<Stored> = Vec::new();
+        let unique: BTreeSet<&String> = paths
+            .iter()
+            .filter(|p| p.is_empty() || !self.cfg.excludes.is_excluded_path(&macsync_fs::root_rel(unit, p)))
+            .collect();
+        for p in unique {
+            let old = self.store().entry(unit, p)?;
+            if p.is_empty() || old.as_ref().is_some_and(|o| o.entry.kind == Kind::Dir && !o.entry.deleted) {
+                return self.scan_unit_locked(unit, &ScanOptions::default());
+            }
+            let disk = old.as_ref().map(|o| o.disk.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| p.clone());
+            let abs = macsync_fs::abs_path(&self.cfg.root, unit, &disk);
+            let s = match scan::stat(&abs, p.clone(), disk.clone()) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            match s {
+                Some(s) if s.kind == Kind::Dir || (s.kind == Kind::File && s.nlink > 1) => {
+                    return self.scan_unit_locked(unit, &ScanOptions::default());
+                }
+                Some(s) => {
+                    let Some((entry, hashed)) = self.build_entry(unit, kind, oid_len, &s, old.as_ref(), false, None)?
+                    else {
+                        continue;
+                    };
+                    report.hashed += usize::from(hashed);
+                    let stat = StatCache { ino: s.ino, dev: s.dev, ctime_ns: s.ctime_ns };
+                    match &old {
+                        Some(o) if !o.entry.deleted && o.entry.same_state(&entry) => {
+                            let e = Entry { vv: o.entry.vv.clone(), prev: o.entry.prev.clone(), ..entry };
+                            if e != o.entry || o.disk != s.disk || o.stat != stat {
+                                writes.push(Stored { entry: e, disk: s.disk, stat, changed_ms: o.changed_ms });
+                            }
+                        }
+                        _ => {
+                            let (vv, prev) = match &old {
+                                Some(o) => {
+                                    let mut vv = o.entry.vv.clone();
+                                    vv.increment(me);
+                                    (vv, Entry::lineage_after(&o.entry))
+                                }
+                                None => (VersionVector::single(me, 1), Vec::new()),
+                            };
+                            report.changed += 1;
+                            writes.push(Stored {
+                                entry: Entry { vv, prev, ..entry },
+                                disk: s.disk,
+                                stat,
+                                changed_ms: now,
+                            });
+                        }
+                    }
+                }
+                None => {
+                    if let Some(o) = old.filter(|o| !o.entry.deleted) {
+                        let mut vv = o.entry.vv.clone();
+                        vv.increment(me);
+                        report.changed += 1;
+                        writes.push(Stored {
+                            entry: Entry::deletion_of(&o.entry, vv),
+                            disk: o.disk,
+                            stat: StatCache::default(),
+                            changed_ms: now,
+                        });
+                    }
+                }
+            }
+        }
+        if kind == UnitKind::Git {
+            let g = macsync_gitaware::Gate::check_files(&unit_dir);
+            if g != GateState::Open {
+                report.deferred = Some(g.describe());
+                return Ok(report);
+            }
+        }
+        self.store().atomically(|st| {
+            for w in &writes {
+                st.put_entry(unit, w)?;
+            }
+            if report.changed > 0 {
+                st.log(unit, "capture", "", "local change", &format!("{} entries changed", report.changed))?;
+            }
+            Ok(())
+        })?;
         Ok(report)
     }
 
@@ -274,6 +466,7 @@ impl Engine {
                 link,
                 deleted: false,
                 vv: VersionVector::new(),
+                prev: Vec::new(),
             },
             hashed,
         )))

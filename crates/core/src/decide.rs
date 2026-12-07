@@ -16,6 +16,9 @@ pub enum Prefer {
     None,
     Local,
     Remote,
+    /// The version changed last wins (by modification time). For files
+    /// that every Mac rewrites on its own, like an editor's window layout.
+    Newer,
 }
 
 impl Prefer {
@@ -24,6 +27,7 @@ impl Prefer {
             Prefer::None => "none",
             Prefer::Local => "local",
             Prefer::Remote => "remote",
+            Prefer::Newer => "newer",
         }
     }
 
@@ -32,6 +36,7 @@ impl Prefer {
             "none" | "" => Some(Prefer::None),
             "local" => Some(Prefer::Local),
             "remote" => Some(Prefer::Remote),
+            "newer" => Some(Prefer::Newer),
             _ => None,
         }
     }
@@ -138,12 +143,34 @@ fn concurrent(
     merged: VersionVector,
     me: &str,
 ) -> Decision {
-    // Modify vs. delete: the modification always wins (avoid data loss).
+    // Modify vs. delete: the modification wins (avoid data loss) – unless it
+    // is exactly what was deleted, e.g. the same file created on both Macs
+    // independently. Then nothing is lost and the deletion goes through.
     if remote.deleted && !local.deleted {
-        return Decision::AdoptVv(merged);
+        return if remote.deleted_state() == Some(local.state_hash()) {
+            Decision::TakeRemote(merged)
+        } else {
+            Decision::AdoptVv(merged)
+        };
     }
     if local.deleted && !remote.deleted {
-        return Decision::TakeRemote(merged);
+        return if local.deleted_state() == Some(remote.state_hash()) {
+            Decision::AdoptVv(merged)
+        } else {
+            Decision::TakeRemote(merged)
+        };
+    }
+
+    // An old version written back by another tool (a second sync program,
+    // a restore) while the other Mac moved on: the newer one wins, no conflict.
+    // Only for files of the working tree; Git's own state has its own rules.
+    if matches!(class, None | Some(GitClass::Worktree)) {
+        if local.replayed_by(remote) {
+            return Decision::KeepLocalWins(local.vv.merge_bump(&remote.vv, me));
+        }
+        if remote.replayed_by(local) {
+            return Decision::TakeRemote(merged);
+        }
     }
 
     // Classes that can be merged or tie-broken deterministically.
@@ -173,6 +200,16 @@ fn concurrent(
     match policy {
         Policy::TwoWay(Prefer::Local) => Decision::KeepLocalWins(local.vv.merge_bump(&remote.vv, me)),
         Policy::TwoWay(Prefer::Remote) => Decision::TakeRemote(merged),
+        // Both Macs compare the same two versions, so both pick the same
+        // one; the content hash breaks a tie. The other version goes to the
+        // trash of the Mac that replaces it.
+        Policy::TwoWay(Prefer::Newer) if class_of_conflict == ConflictClass::ConcurrentModify => {
+            if (remote.mtime_ns, remote.state_hash()) > (local.mtime_ns, local.state_hash()) {
+                Decision::TakeRemote(merged)
+            } else {
+                Decision::AdoptVv(merged)
+            }
+        }
         _ => Decision::Conflict(class_of_conflict),
     }
 }
@@ -199,13 +236,12 @@ mod tests {
             link: None,
             deleted: false,
             vv: VersionVector(vv.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
+            prev: Vec::new(),
         }
     }
 
     fn deleted(vv: &[(&str, u64)]) -> Entry {
-        let mut e = file("", vv);
-        e.deleted = true;
-        e
+        Entry::tombstone("f", Kind::File, VersionVector(vv.iter().map(|(k, v)| (k.to_string(), *v)).collect()))
     }
 
     const TW: Policy = Policy::TwoWay(Prefer::None);
@@ -251,6 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn deletion_beats_an_identical_independent_copy_on_both_sides() {
+        // Created on both Macs independently, then deleted on A.
+        let copy = file("same", &[("B", 1)]);
+        let gone = Entry::deletion_of(&file("same", &[("A", 1)]), VersionVector::single("A", 2));
+        let a = decide(Some(&gone), &copy, None, TW, "A");
+        let b = decide(Some(&copy), &gone, None, TW, "B");
+        assert_eq!(a, Decision::AdoptVv(gone.vv.merge(&copy.vv)));
+        assert_eq!(b, Decision::TakeRemote(gone.vv.merge(&copy.vv)));
+        // A different copy still wins.
+        let other = file("other", &[("B", 1)]);
+        assert!(matches!(decide(Some(&other), &gone, None, TW, "B"), Decision::AdoptVv(_)));
+        assert!(matches!(decide(Some(&gone), &other, None, TW, "A"), Decision::TakeRemote(_)));
+    }
+
+    #[test]
     fn preference_resolves_conflicts() {
         let l = file("mine", &[("A", 2)]);
         let r = file("theirs", &[("B", 1)]);
@@ -260,6 +311,21 @@ mod tests {
         }
         assert!(matches!(decide(Some(&l), &r, None, Policy::TwoWay(Prefer::Remote), "A"), Decision::TakeRemote(_)));
         assert!(matches!(decide(Some(&l), &r, None, Policy::MirrorReceive, "A"), Decision::TakeRemote(_)));
+    }
+
+    #[test]
+    fn newer_version_wins_on_both_sides() {
+        let mut old = file("old", &[("A", 2)]);
+        old.mtime_ns = 1;
+        let mut new = file("new", &[("A", 1), ("B", 1)]);
+        new.mtime_ns = 2;
+        let policy = Policy::TwoWay(Prefer::Newer);
+        assert_eq!(decide(Some(&old), &new, None, policy, "A"), Decision::TakeRemote(old.vv.merge(&new.vv)));
+        assert_eq!(decide(Some(&new), &old, None, policy, "B"), Decision::AdoptVv(old.vv.merge(&new.vv)));
+        // A file against a directory stays a conflict.
+        let mut dir = new.clone();
+        dir.kind = Kind::Dir;
+        assert!(matches!(decide(Some(&old), &dir, None, policy, "A"), Decision::Conflict(ConflictClass::KindChange)));
     }
 
     #[test]
@@ -282,8 +348,9 @@ mod tests {
     fn arb_entry() -> impl Strategy<Value = Entry> {
         let vv =
             proptest::collection::btree_map(prop_oneof![Just("A".to_string()), Just("B".to_string())], 0u64..3, 0..3);
-        (prop_oneof![Just("x"), Just("y")], any::<bool>(), vv).prop_map(|(c, del, vv)| {
+        (prop_oneof![Just("x"), Just("y")], any::<bool>(), vv, 0i64..3).prop_map(|(c, del, vv, mtime)| {
             let mut e = file(c, &[]);
+            e.mtime_ns = mtime;
             e.vv = VersionVector(vv);
             e.deleted = del;
             e
@@ -304,9 +371,10 @@ mod tests {
         /// When neither side reports a conflict, both sides end in the same
         /// state with comparable vectors after one exchange in each direction.
         #[test]
-        fn decisions_are_symmetric(a in arb_entry(), b in arb_entry(), class in arb_class()) {
-            let da = decide(Some(&a), &b, class, TW, "A");
-            let db = decide(Some(&b), &a, class, TW, "B");
+        fn decisions_are_symmetric(a in arb_entry(), b in arb_entry(), class in arb_class(), newer in any::<bool>()) {
+            let policy = if newer { Policy::TwoWay(Prefer::Newer) } else { TW };
+            let da = decide(Some(&a), &b, class, policy, "A");
+            let db = decide(Some(&b), &a, class, policy, "B");
             let (Some(oa), Some(ob)) = (outcome(&a, &b, da.clone()), outcome(&b, &a, db.clone())) else {
                 // A conflict must be detected on both sides.
                 prop_assert_eq!(matches!(da, Decision::Conflict(_)), matches!(db, Decision::Conflict(_)));
@@ -328,7 +396,7 @@ mod tests {
             if let Decision::TakeRemote(_) = d {
                 let ord = a.vv.compare(&b.vv);
                 prop_assert!(
-                    ord == Ordering::Dominated || a.deleted || a.same_state(&b),
+                    ord == Ordering::Dominated || a.deleted || a.same_state(&b) || b.deleted_state() == Some(a.state_hash()),
                     "lost {:?} for {:?}", a, b
                 );
             }

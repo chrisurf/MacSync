@@ -9,10 +9,12 @@ name: Release
 #   MACOS_CERT_P12, MACOS_CERT_PASSWORD   base64 .p12 with "Developer ID Application" and "Developer ID Installer"
 #   MACOS_CODESIGN_IDENTITY, MACOS_INSTALLER_IDENTITY
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool
+# AUTOMATIC RUNS SWITCHED OFF (GitHub Actions budget). Only a manual start
+# via "Run workflow" remains; to switch back on, uncomment the triggers.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+  # push:
+  #   branches: [main]
 
 permissions:
   contents: write

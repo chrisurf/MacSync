@@ -4,11 +4,13 @@
 
 pub mod client;
 pub mod discovery;
+pub mod guard;
 pub mod identity;
 pub mod lan;
 pub mod pairing;
 pub mod secure;
 pub mod server;
+pub mod words;
 
 pub use client::NetPeer;
 pub use identity::Identity;
@@ -17,12 +19,16 @@ pub use server::{PeerInfo, Server};
 /// Default TCP port.
 pub const DEFAULT_PORT: u16 = 47123;
 
-/// Noise protocol pattern.
-pub const NOISE_PARAMS: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
+/// Noise protocol pattern. KK: both sides know each other's static key from
+/// pairing, so a stranger cannot build a valid first message and gets no
+/// answer (ADR-0012).
+pub const NOISE_PARAMS: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";
 
-/// Noise prologue: binds the handshake to MacSync and the protocol version.
+/// Noise prologue: binds the handshake to the product and the protocol
+/// version. `alpinesync/…` since the renaming: a Mac still on MacSync cannot
+/// connect (both Macs are updated together, ADR-0013).
 pub fn prologue() -> Vec<u8> {
-    format!("macsync/{}", macsync_core::PROTOCOL_VERSION).into_bytes()
+    format!("alpinesync/{}", macsync_core::PROTOCOL_VERSION).into_bytes()
 }
 
 static BUILD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();

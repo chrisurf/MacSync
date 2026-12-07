@@ -46,6 +46,9 @@ pub enum ItemState {
     Differs,
     /// The other Mac is not reachable.
     Unknown,
+    /// An older commit is checked out here: not distributed until a branch
+    /// is checked out again.
+    OldCommit,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,6 +68,14 @@ pub struct BrowseItem {
     pub state: ItemState,
     pub paused: bool,
     pub conflict_id: Option<i64>,
+    /// For a unit: the other Mac recently changed `.git/config` or a hook.
+    pub git_notice: Option<GitNotice>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct GitNotice {
+    pub path: String,
+    pub at_ms: i64,
 }
 
 fn kind_str(k: Kind) -> &'static str {
@@ -100,12 +111,14 @@ impl Engine {
 
         let mut items = Vec::new();
         // Units directly below this directory (top level, or nested repositories).
+        // `join(u, "")` is `u/`, so the unit's own top level needs no join.
         let prefix = match unit {
             None => String::new(),
+            Some(u) if dir.is_empty() => format!("{u}/"),
             Some(u) => format!("{}/", rpath::join(u, dir)),
         };
         let names: BTreeSet<&String> = local_roots.keys().chain(remote_roots.iter().flat_map(|r| r.keys())).collect();
-        for name in names {
+        for &name in &names {
             if name == ROOT_UNIT {
                 continue;
             }
@@ -119,16 +132,20 @@ impl Engine {
                 (_, None) => (Presence::Present, Presence::Unknown, ItemState::Unknown),
                 (Some(a), Some(Some(b))) if a == b => (Presence::Present, Presence::Present, ItemState::Synced),
                 (Some(_), Some(Some(_))) => (Presence::Present, Presence::Present, ItemState::Differs),
-                // Deleted there (only tombstones left) vs. new here.
-                (Some(_), Some(None)) if remote_gone.contains(name) => {
+                // Deleted there (only tombstones left) vs. new here. An
+                // empty root alone is no deletion: the other Mac may have
+                // just started fetching the unit and has nothing of it yet.
+                (Some(_), Some(None)) if remote_gone.contains(name) && self.unit_deleted_on(peer, name, true)? => {
                     (Presence::Present, Presence::Deleted, ItemState::DeleteHere)
                 }
                 (Some(_), Some(None)) => (Presence::Present, Presence::Missing, ItemState::ToPeer),
-                (None, Some(_)) if local_gone.contains(name) => {
+                (None, Some(_)) if local_gone.contains(name) && self.unit_deleted_on(peer, name, false)? => {
                     (Presence::Deleted, Presence::Present, ItemState::DeleteOnPeer)
                 }
                 (None, Some(_)) => (Presence::Missing, Presence::Present, ItemState::FromPeer),
             };
+            let state =
+                if l.is_some() && self.old_commit_checked_out(name).is_some() { ItemState::OldCommit } else { state };
             items.push(BrowseItem {
                 name: rest.to_string(),
                 unit: name.clone(),
@@ -142,6 +159,7 @@ impl Engine {
                 state,
                 paused: paused.contains(name.as_str()),
                 conflict_id: None,
+                git_notice: self.store().git_config_warning(name)?.map(|(path, at_ms)| GitNotice { path, at_ms }),
             });
         }
 
@@ -158,8 +176,39 @@ impl Engine {
             };
             items.extend(self.browse_unit(remote_peer, remote_has_unit.is_some(), u, d, paused.contains(u))?);
         }
+        // A folder or unit that holds units (`chrisurf` with its
+        // repositories, a repository with nested worktrees) is only as
+        // synchronous as the units below it: its own root can be equal on
+        // both Macs while a repository inside differs.
+        if let Some(remote) = &remote_roots {
+            let differs = |n: &String| local_roots.get(n) != remote.get(n);
+            for i in items.iter_mut().filter(|i| i.kind == "dir" && i.state == ItemState::Synced) {
+                let below = match (i.is_unit, i.unit == ROOT_UNIT) {
+                    (true, _) => format!("{}/", i.unit),
+                    (false, true) => format!("{}/", i.path),
+                    (false, false) => format!("{}/{}/", i.unit, i.path),
+                };
+                if names.iter().any(|n| n.starts_with(&below) && differs(n)) {
+                    i.state = ItemState::Differs;
+                }
+            }
+        }
         items.sort_by_key(|i| (i.kind != "dir", i.name.to_lowercase()));
         Ok(items)
+    }
+
+    /// The unit's top folder is a deletion record on one side (`remote`:
+    /// the other Mac) that the other side has not seen yet.
+    fn unit_deleted_on(&self, peer: Option<&dyn PeerApi>, unit: &str, remote: bool) -> Result<bool> {
+        let Some(p) = peer else { return Ok(false) };
+        let here = self.store().entry(unit, "")?.map(|s| s.entry);
+        let there = p.entries(unit, &[String::new()], &[])?.into_iter().find(|e| e.path.is_empty());
+        let (gone, other) = if remote { (there, here) } else { (here, there) };
+        Ok(match (gone, other) {
+            (Some(g), Some(o)) => g.deleted && g.vv.compare(&o.vv) == Ordering::Dominates,
+            (Some(g), None) => g.deleted,
+            (None, _) => false,
+        })
     }
 
     fn browse_unit(
@@ -190,6 +239,15 @@ impl Engine {
         for c in remote_children.iter().flatten() {
             by_name.entry(c.name.as_str()).or_default().1 = Some(c);
         }
+        // Folders excluded here (build and package folders switched off)
+        // are not synchronised: not listed, even if the other Mac has them.
+        let has: BTreeSet<&str> = by_name.keys().copied().collect();
+        let listed = |m: &macsync_fs::Marker| matches!(m, macsync_fs::Marker::Sibling(f, _) if has.contains(f));
+        by_name.retain(|name, _| {
+            let root_rel = macsync_fs::root_rel(unit, &rpath::join(dir, name));
+            !self.cfg.excludes.is_excluded_with(&root_rel, name, &listed)
+                && !self.cfg.excludes.is_excluded(&root_rel, name)
+        });
 
         // Entries are needed for sizes (local) and for the direction of
         // differing items (both sides); fetch the remote ones in one request.
@@ -244,6 +302,7 @@ impl Engine {
                 state: if conflict_id.is_some() { ItemState::Conflict } else { state },
                 paused,
                 conflict_id,
+                git_notice: None,
             });
         }
         Ok(items)

@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS entries (
     dev INTEGER NOT NULL DEFAULT 0,
     ctime_ns INTEGER NOT NULL DEFAULT 0,
     changed_ms INTEGER NOT NULL DEFAULT 0,
+    prev BLOB,
     PRIMARY KEY (unit, path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS entries_blob ON entries(blob) WHERE deleted = 0;
@@ -79,6 +80,12 @@ CREATE TABLE IF NOT EXISTS conflicts (
     resolution TEXT
 );
 CREATE INDEX IF NOT EXISTS conflicts_open ON conflicts(unit, path) WHERE resolved_ms IS NULL;
+CREATE TABLE IF NOT EXISTS trashed (
+    path TEXT PRIMARY KEY,
+    blob BLOB NOT NULL,
+    at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trashed_blob ON trashed(blob);
 CREATE TABLE IF NOT EXISTS peers (
     device TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -181,12 +188,13 @@ fn read_hash(v: Option<Vec<u8>>) -> Option<Hash> {
 }
 
 const ENTRY_COLS: &str =
-    "path, disk, kind, mode, size, mtime_ns, blob, cmp, target, xattrs, flags, link, deleted, vv, ino, dev, ctime_ns, changed_ms";
+    "path, disk, kind, mode, size, mtime_ns, blob, cmp, target, xattrs, flags, link, deleted, vv, ino, dev, ctime_ns, changed_ms, prev";
 
 fn row_to_stored(r: &Row) -> rusqlite::Result<Stored> {
     let kind: i64 = r.get(2)?;
     let xattrs: Option<Vec<u8>> = r.get(9)?;
     let vv: String = r.get(13)?;
+    let prev: Option<Vec<u8>> = r.get(18)?;
     Ok(Stored {
         entry: Entry {
             path: r.get(0)?,
@@ -202,6 +210,7 @@ fn row_to_stored(r: &Row) -> rusqlite::Result<Stored> {
             link: r.get(11)?,
             deleted: r.get::<_, i64>(12)? != 0,
             vv: serde_json::from_str(&vv).unwrap_or_default(),
+            prev: prev.and_then(|b| macsync_core::codec::decode(&b).ok()).unwrap_or_default(),
         },
         disk: r.get(1)?,
         stat: StatCache { ino: r.get::<_, i64>(14)? as u64, dev: r.get::<_, i64>(15)? as u64, ctime_ns: r.get(16)? },
@@ -210,18 +219,27 @@ fn row_to_stored(r: &Row) -> rusqlite::Result<Stored> {
 }
 
 /// File name of the database inside the state directory.
-pub const DB_FILE: &str = "macsync.db";
-/// Name up to 0.2.x (RepoSync), renamed on first use.
-const LEGACY_DB_FILE: &str = "reposync.db";
+pub const DB_FILE: &str = "alpinesync.db";
+/// Earlier names – MacSync (0.3–0.5 beta), RepoSync (≤ 0.2.x) – renamed on
+/// first use.
+const LEGACY_DB_FILES: &[&str] = &["macsync.db", "reposync.db"];
 
-/// Path of the database in `state_dir`; takes over a database from the
-/// RepoSync era (`reposync.db` incl. WAL files) if there is no new one yet.
+/// Path of the database in `state_dir`; takes over a database under an
+/// earlier name (incl. its WAL files) if there is no new one yet. Never
+/// overwrites: with both present, the current one wins and the old stays.
 pub fn db_path(state_dir: &Path) -> Result<PathBuf> {
     let db = state_dir.join(DB_FILE);
-    let legacy = state_dir.join(LEGACY_DB_FILE);
-    if !db.exists() && legacy.exists() {
-        for suffix in ["", "-wal", "-shm"] {
-            let from = state_dir.join(format!("{LEGACY_DB_FILE}{suffix}"));
+    for legacy_name in LEGACY_DB_FILES {
+        if db.exists() {
+            break;
+        }
+        if !state_dir.join(legacy_name).exists() {
+            continue;
+        }
+        // Side files first, the database last: an interruption leaves the
+        // old name in place and the next start finishes the move.
+        for suffix in ["-wal", "-shm", ""] {
+            let from = state_dir.join(format!("{legacy_name}{suffix}"));
             if from.exists() {
                 std::fs::rename(&from, state_dir.join(format!("{DB_FILE}{suffix}")))
                     .with_context(|| format!("rename {}", from.display()))?;
@@ -250,13 +268,49 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        // Columns added after the first release (older databases lack them;
+        // older versions ignore them).
+        let has_prev = conn.prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name = 'prev'")?.exists([])?;
+        if !has_prev {
+            conn.execute_batch("ALTER TABLE entries ADD COLUMN prev BLOB")?;
+        }
         let s = Store { conn };
         match s.kv("schema_version")? {
             None => s.set_kv("schema_version", &SCHEMA_VERSION.to_string())?,
             Some(v) if v == SCHEMA_VERSION.to_string() => {}
             Some(v) => anyhow::bail!("unsupported database schema version {v}"),
         }
+        s.reencode_conflicts()?;
         Ok(s)
+    }
+
+    /// Conflicts recorded before entries carried their lineage are rewritten
+    /// once in the current layout, so they stay readable.
+    fn reencode_conflicts(&self) -> Result<()> {
+        const KEY: &str = "entry_layout";
+        if self.kv(KEY)?.as_deref() == Some("lineage") {
+            return Ok(());
+        }
+        self.atomically(|s| {
+            let rows: Vec<(i64, Option<Vec<u8>>, Vec<u8>)> = s
+                .conn
+                .prepare("SELECT id, local, remote FROM conflicts")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (id, local, remote) in rows {
+                let local = match local.as_deref().map(decode_v3) {
+                    Some(Some(v)) => Some(macsync_core::codec::encode(&v)?),
+                    Some(None) => continue, // not the old layout: leave it alone
+                    None => None,
+                };
+                let Some(remote) = decode_v3(&remote) else { continue };
+                s.conn.execute(
+                    "UPDATE conflicts SET local = ?2, remote = ?3 WHERE id = ?1",
+                    params![id, local, macsync_core::codec::encode(&remote)?],
+                )?;
+            }
+            s.set_kv(KEY, "lineage")
+        })
     }
 
     /// Run `f` inside one SQLite transaction.
@@ -400,6 +454,28 @@ impl Store {
         Ok(rows)
     }
 
+    /// Entries that exist (no tombstones). After `cargo clean` a unit can hold
+    /// hundreds of thousands of tombstones that only matter path by path.
+    pub fn live_entries(&self, unit: &str) -> Result<Vec<Stored>> {
+        let mut st =
+            self.conn.prepare_cached(&format!("SELECT {ENTRY_COLS} FROM entries WHERE unit = ?1 AND deleted = 0"))?;
+        let rows = st.query_map([unit], row_to_stored)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Up to `limit` live entries in path order, starting after `after`
+    /// (`None`: from the start, including the unit's own entry `""`).
+    /// Pages through a large unit without holding the store for long.
+    pub fn live_entries_after(&self, unit: &str, after: Option<&str>, limit: usize) -> Result<Vec<Stored>> {
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT {ENTRY_COLS} FROM entries WHERE unit = ?1 AND (?2 IS NULL OR path > ?2) AND deleted = 0
+             ORDER BY path LIMIT ?3"
+        ))?;
+        let rows =
+            st.query_map(params![unit, after, limit as i64], row_to_stored)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn entry(&self, unit: &str, path: &str) -> Result<Option<Stored>> {
         let mut st =
             self.conn.prepare_cached(&format!("SELECT {ENTRY_COLS} FROM entries WHERE unit = ?1 AND path = ?2"))?;
@@ -424,8 +500,9 @@ impl Store {
     pub fn put_entry(&self, unit: &str, s: &Stored) -> Result<()> {
         let e = &s.entry;
         let xattrs = if e.xattrs.is_empty() { None } else { Some(macsync_core::codec::encode(&e.xattrs)?) };
+        let prev = if e.prev.is_empty() { None } else { Some(macsync_core::codec::encode(&e.prev)?) };
         let mut st = self.conn.prepare_cached(&format!(
-            "INSERT OR REPLACE INTO entries(unit, {ENTRY_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
+            "INSERT OR REPLACE INTO entries(unit, {ENTRY_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
         ))?;
         st.execute(params![
             unit,
@@ -447,6 +524,7 @@ impl Store {
             s.stat.dev as i64,
             s.stat.ctime_ns,
             s.changed_ms,
+            prev,
         ])?;
         Ok(())
     }
@@ -466,6 +544,64 @@ impl Store {
             .query_map([blob.0.to_vec()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Remember that a file with this content now lies at `path` in the
+    /// trash, so a moved file is taken from there instead of the network.
+    pub fn record_trashed(&self, path: &str, blob: &Hash) -> Result<()> {
+        self.conn
+            .prepare_cached("INSERT OR REPLACE INTO trashed (path, blob, at_ms) VALUES (?1, ?2, ?3)")?
+            .execute(params![path, blob.0.to_vec(), now_ms()])?;
+        Ok(())
+    }
+
+    /// Trash paths that held this content when they were trashed (newest first).
+    pub fn find_trashed(&self, blob: &Hash) -> Result<Vec<String>> {
+        let mut st =
+            self.conn.prepare_cached("SELECT path FROM trashed WHERE blob = ?1 ORDER BY at_ms DESC LIMIT 8")?;
+        let rows = st.query_map([blob.0.to_vec()], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
+    pub fn forget_trashed(&self, path: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM trashed WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
+    /// Stored absolute paths below `old` (conflict copies, trashed files) now
+    /// lie below `new` – after the state or private directory was renamed.
+    /// Returns the rows changed.
+    pub fn rebase_paths(&self, old: &str, new: &str) -> Result<usize> {
+        let (old, new) = (old.trim_end_matches('/'), new.trim_end_matches('/'));
+        if old == new {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        for (table, col) in [("conflicts", "stored"), ("trashed", "path")] {
+            n += tx.execute(
+                &format!(
+                    "UPDATE OR REPLACE {table} SET {col} = ?2 || substr({col}, length(?1) + 1) \
+                     WHERE {col} = ?1 OR substr({col}, 1, length(?1) + 1) = ?1 || '/'"
+                ),
+                [old, new],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Forget the trash rows of everything below `dir` (removed from the trash).
+    pub fn forget_trashed_under(&self, dir: &str) -> Result<usize> {
+        let dir = dir.trim_end_matches('/');
+        Ok(self
+            .conn
+            .execute("DELETE FROM trashed WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'", [dir])?)
+    }
+
+    /// Forget trash rows older than `cutoff_ms` (the files are gone by then).
+    pub fn prune_trashed(&self, cutoff_ms: i64) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM trashed WHERE at_ms < ?1", [cutoff_ms])?)
     }
 
     /// Remove tombstones older than `cutoff_ms` in `unit`.
@@ -522,6 +658,29 @@ impl Store {
         )?;
         st.execute(params![now_ms(), unit, action, path, reason, detail])?;
         Ok(())
+    }
+
+    /// The latest warning about `.git/config` or a hook (not Git's `*.sample`
+    /// files) of `unit` changed by sync: `(path, ts_ms)`.
+    pub fn git_config_warning(&self, unit: &str) -> Result<Option<(String, i64)>> {
+        let seen: i64 = self.kv(&format!("git_notice_seen:{unit}"))?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path, ts_ms FROM journal WHERE unit = ?1 AND action = 'warning'
+                 AND (path = '.git/config' OR (path LIKE '.git/hooks/%' AND path NOT LIKE '%.sample'))
+                 AND ts_ms > ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![unit, seen],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The user has seen the current Git notice of `unit`; a later change
+    /// shows a new one.
+    pub fn dismiss_git_warning(&self, unit: &str) -> Result<()> {
+        self.set_kv(&format!("git_notice_seen:{unit}"), &now_ms().to_string())
     }
 
     pub fn journal(&self, since_ms: i64, unit: Option<&str>, limit: usize) -> Result<Vec<LogRow>> {
@@ -741,9 +900,108 @@ pub fn first_version(device: &str) -> VersionVector {
     VersionVector::single(device, 1)
 }
 
+/// Entries as encoded before they carried their lineage (protocol 3).
+fn decode_v3(bytes: &[u8]) -> Option<Vec<Entry>> {
+    #[derive(Deserialize)]
+    struct V3 {
+        path: String,
+        kind: Kind,
+        mode: u32,
+        size: u64,
+        mtime_ns: i64,
+        blob: Option<Hash>,
+        cmp: Option<Hash>,
+        target: Option<Vec<u8>>,
+        xattrs: Vec<(String, Vec<u8>)>,
+        flags: u32,
+        link: Option<String>,
+        deleted: bool,
+        vv: macsync_core::VersionVector,
+    }
+    let v: Vec<V3> = macsync_core::codec::decode_exact(bytes).ok()?;
+    Some(
+        v.into_iter()
+            .map(|e| Entry {
+                path: e.path,
+                kind: e.kind,
+                mode: e.mode,
+                size: e.size,
+                mtime_ns: e.mtime_ns,
+                blob: e.blob,
+                cmp: e.cmp,
+                target: e.target,
+                xattrs: e.xattrs,
+                flags: e.flags,
+                link: e.link,
+                deleted: e.deleted,
+                vv: e.vv,
+                prev: Vec::new(),
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A conflict recorded by a version before entries carried their lineage
+    /// is rewritten once and then reads like any other.
+    #[test]
+    fn conflicts_of_the_old_layout_stay_readable() {
+        #[derive(Serialize)]
+        struct V3<'a> {
+            path: &'a str,
+            kind: Kind,
+            mode: u32,
+            size: u64,
+            mtime_ns: i64,
+            blob: Option<Hash>,
+            cmp: Option<Hash>,
+            target: Option<Vec<u8>>,
+            xattrs: Vec<(String, Vec<u8>)>,
+            flags: u32,
+            link: Option<String>,
+            deleted: bool,
+            vv: VersionVector,
+        }
+        let v3 = |path| V3 {
+            path,
+            kind: Kind::File,
+            mode: 0o644,
+            size: 1,
+            mtime_ns: 7,
+            blob: Some(Hash::of(path.as_bytes())),
+            cmp: Some(Hash::of(path.as_bytes())),
+            target: None,
+            xattrs: vec![],
+            flags: 0,
+            link: None,
+            deleted: false,
+            vv: VersionVector::single("A", 2),
+        };
+        let s = Store::open_in_memory().unwrap();
+        let old = |v: Vec<V3>| macsync_core::codec::encode(&v).unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO conflicts(unit, path, class, local, remote, remote_state, stored, created_ms)
+                 VALUES ('u', '.git', 'git-state', ?1, ?2, x'00', '', 1)",
+                params![
+                    old(vec![v3(".git/index"), v3(".git/HEAD")]),
+                    old(vec![v3(".git/HEAD"), v3(".git/refs/heads/main")])
+                ],
+            )
+            .unwrap();
+        s.delete_kv("entry_layout").unwrap();
+        s.reencode_conflicts().unwrap();
+        let c = &s.conflicts(false).unwrap()[0];
+        assert_eq!(c.locals.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), [".git/index", ".git/HEAD"]);
+        assert_eq!(c.remotes[1].path, ".git/refs/heads/main");
+        assert_eq!(c.remotes[1].vv, VersionVector::single("A", 2));
+        // Once only: a second run leaves the rows alone.
+        s.reencode_conflicts().unwrap();
+        assert_eq!(s.conflicts(false).unwrap()[0].remotes.len(), 2);
+    }
 
     fn stored(path: &str, content: &[u8]) -> Stored {
         let h = Hash::of(content);
@@ -762,6 +1020,7 @@ mod tests {
                 link: None,
                 deleted: false,
                 vv: VersionVector::single("A", 3),
+                prev: Vec::new(),
             },
             disk: path.into(),
             stat: StatCache { ino: 7, dev: 1, ctime_ns: 9 },

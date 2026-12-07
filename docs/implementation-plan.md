@@ -1,4 +1,4 @@
-# MacSync – Implementierungsplan MVP (v0.1)
+# Alpine Sync – Implementierungsplan MVP (v0.1)
 
 Stand: 20.10.2026 · Grundlage: [`concept.md`](concept.md)
 
@@ -56,7 +56,7 @@ Alle bewussten Abweichungen vom Konzept sind als
 6. **Staging auf demselben Volume.** Atomares `rename()` funktioniert nur
    innerhalb eines Dateisystems. `~/Library/Application Support` liegt nicht
    zwingend auf dem Volume des Wurzelverzeichnisses. **Lösung:** Staging und
-   Papierkorb liegen unter `<root>/.macsync/` (vom Scan ausgeschlossen);
+   Papierkorb liegen unter `<root>/.alpinesync/` (vom Scan ausgeschlossen);
    Datenbank, Schlüssel und Konfliktspeicher im State-Verzeichnis.
 7. **Dateien direkt im Wurzelverzeichnis** sind im Konzept keiner Einheit
    zugeordnet. **Lösung:** eigene Einheit `.` (nicht rekursiv).
@@ -154,7 +154,7 @@ crates/
                                 Pairing (SPAKE2), Client (`NetPeer`) und Server,
                                 LAN-Prüfung, mDNS.
   daemon/    macsync-daemon    Konfiguration, Watcher, Scheduler, IPC-Server.
-  cli/       macsync-cli       Binary `macsync`.
+  cli/       macsync-cli       Binary `alpinesync`.
 tests/e2e/   Skripte: zwei Daemons auf Loopback, Git-Torture-Test.
 ```
 

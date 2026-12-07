@@ -187,7 +187,7 @@ pub enum Trash {
 impl Trash {
     /// `MACSYNC_TRASH_DIR` if set, else the macOS Trash.
     pub fn from_env() -> Trash {
-        match std::env::var_os("MACSYNC_TRASH_DIR") {
+        match macsync_fs::env_var("TRASH_DIR") {
             Some(d) if !d.is_empty() => Trash::Dir(d.into()),
             _ => Trash::System,
         }
@@ -804,7 +804,7 @@ fn temp_path(dir: &Path, dst: &Path) -> PathBuf {
     }
     name.truncate(cut);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".{name}.macsync-{}-{n}.tmp", std::process::id()))
+    dir.join(format!(".{name}.alpinesync-{}-{n}.tmp", std::process::id()))
 }
 
 /// Copy one file to the new path `dst` with date, permissions and extended

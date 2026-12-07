@@ -243,7 +243,7 @@ mod tests {
         fs::create_dir_all(r.join("notes")).unwrap();
         fs::write(r.join("notes/n.md"), "n").unwrap();
         fs::write(r.join("loose.txt"), "l").unwrap();
-        fs::create_dir_all(r.join(".macsync/staging")).unwrap();
+        fs::create_dir_all(r.join(".alpinesync/staging")).unwrap();
         d
     }
 
