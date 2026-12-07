@@ -122,7 +122,9 @@ fn connection_flood_does_not_lock_out_the_peer() {
                     // A junk handshake frame.
                     let _ = s.write_all(&[0, 48]).and_then(|_| s.write_all(&[7u8; 48]));
                 }
-                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                // macOS: EINVAL once the server has closed the connection –
+                // exactly what it does to strangers; the read then ends at once.
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut answer = Vec::new();
                 let _ = s.read_to_end(&mut answer);
                 answer.len()
