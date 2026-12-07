@@ -1,4 +1,4 @@
-# MacSync – Hinweise für Claude Code
+# Alpine Sync – Hinweise für Claude Code
 
 ## Tests laufen lokal, nicht in GitHub Actions
 

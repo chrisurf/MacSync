@@ -14,7 +14,7 @@ Stand: umgesetzt in Version 0.3.0, Manager als Dateimanager seit 0.5.0.
 
 ## 2. Wie es andere machen (Recherche)
 
-| Werkzeug | Dateistatus | Fortschritt | Bewertung für MacSync |
+| Werkzeug | Dateistatus | Fortschritt | Bewertung für Alpine Sync |
 | --- | --- | --- | --- |
 | Dropbox, iCloud Drive, Google Drive | Abzeichen direkt im Finder (File-Provider- bzw. Finder-Sync-Erweiterung) | Menüleiste: „x Dateien, noch y Min.“ | Finder-Abzeichen sind am natürlichsten, brauchen aber eine signierte App-Erweiterung (Developer-ID) – später |
 | Syncthing | Pro Ordner „Synchron / x % / n Elemente nicht synchron“, Liste der ausstehenden Dateien | Prozent und Restgröße pro Ordner | Vorbild für Ordner-Zusammenfassung und „Nicht synchron“-Filter |
@@ -26,10 +26,10 @@ Abzeichen bleiben als Ausbaustufe (Abschnitt 7).
 
 ## 3. Woher der Status kommt (ohne Mehraufwand im Normalfall)
 
-MacSync hält pro Einheit einen **Merkle-Baum** (Hash pro Datei, Hash pro
+Alpine Sync hält pro Einheit einen **Merkle-Baum** (Hash pro Datei, Hash pro
 Ordner über seinen Inhalt) und pro Eintrag einen **Versionsvektor**.
 
-`macsync browse` / IPC `browse` listet **ein Verzeichnis** zur Zeit:
+`alpinesync browse` / IPC `browse` listet **ein Verzeichnis** zur Zeit:
 
 1. Kinder des Verzeichnisses lokal (eigener Baum) und beim anderen Mac
    (eine `tree`-Anfrage).
@@ -86,13 +86,13 @@ sagt mit `remote`, ob der Stand des anderen Macs enthalten ist.
 ## 6. Bedienung des Managers
 
 Öffnen: Menü → **Synchronisations-Manager …** (⌘M) oder
-`open -a MacSync --args --manager`.
+`open -a Alpine Sync --args --manager`.
 
 ```
 ┌ Empfange 42 % · noch ca. 2 Min. ───────────────────────────────────────┐
 │ ████████████░░░░░░░  3 von 120 Dateien · 120 MB von 290 MB · notes/a.mov│
 ├────────────────────────────────────────────────────────────────────────┤
-│ ‹  MacSync › notes          [Alle | Nicht synchron]  [Suchen    ] │
+│ ‹  Alpine Sync › notes          [Alle | Nicht synchron]  [Suchen    ] │
 ├──────────────┬────────────┬──────────────┬─────────────────────┬──────┤
 │ Name         │ Dieser Mac │ MacBook M4   │ Status              │ Größe│
 │ 📁 sub       │ ✓ vorhanden│ ✓ vorhanden  │ ✓ Synchron          │  –   │
@@ -107,7 +107,7 @@ sagt mit `remote`, ob der Stand des anderen Macs enthalten ist.
 - **Dateimanager zuerst, Status danach.** Die Liste kommt direkt vom
   Dateisystem (Ordner zuerst, dann Dateien, mit Größe und Änderungsdatum)
   und steht sofort – auch ohne laufenden Daemon und ohne Verbindung. Gezeigt
-  wird alles außer `.macsync`, `.DS_Store`, `Icon\r` und den
+  wird alles außer `.alpinesync`, `.DS_Store`, `Icon\r` und den
   Systemordnern, die auch der Scanner überspringt (also z. B. `.claude`).
   Danach füllt der Status die Spalten in zwei Schritten: erst dieser Mac
   (`local: true`, Zeitlimit 5 s), dann der andere Mac (Zeitlimit 20 s).
@@ -139,19 +139,19 @@ sagt mit `remote`, ob der Stand des anderen Macs enthalten ist.
   - **Konflikt lösen** – Meine Version / Version des anderen Macs / Beide behalten.
   - **Öffnen**, **Im Finder zeigen**, **Pfad kopieren**.
   - **In den Papierkorb …** – mit Rückfrage; die Löschung wird auf dem anderen
-    Mac nachgezogen (dort 14 Tage im MacSync-Papierkorb).
+    Mac nachgezogen (dort 14 Tage im Alpine-Sync-Papierkorb).
 
 ## 7. Konflikte
 
 Ein Konflikt entsteht, wenn beide Macs denselben Pfad geändert haben, bevor
-abgeglichen werden konnte. MacSync überschreibt dann nichts: die eigene
+abgeglichen werden konnte. Alpine Sync überschreibt dann nichts: die eigene
 Fassung bleibt an ihrem Platz, die des anderen Macs liegt in der
 Konfliktablage (`<state_dir>/conflicts/…`), bis entschieden ist.
 
 **Öffnen:** Menü → **Konflikte …** (⌘K, mit Anzahl), im Manager die rote
 Schaltfläche „n Konflikte“ bzw. Kontextmenü **Konflikt ansehen …**, Klick
-auf die Mitteilung „MacSync: Konflikt“, oder
-`open -a MacSync --args --conflicts [id]`.
+auf die Mitteilung „Alpine Sync: Konflikt“, oder
+`open -a Alpine Sync --args --conflicts [id]`.
 
 ```
 ┌ [Offen | Erledigt]  Art: [Alle Arten ▾]                       [Suchen   ] ┐
@@ -180,7 +180,7 @@ auf die Mitteilung „MacSync: Konflikt“, oder
   ist, sonst beide Dateien.
 - **Lösen:** „Diese behalten“ / „Diese übernehmen“ / „Beide behalten“ (die
   andere Fassung kommt als `name.conflict-<gerät>-<zeit>.ext` daneben).
-  Ersetzte Fassungen bleiben 14 Tage im MacSync-Papierkorb.
+  Ersetzte Fassungen bleiben 14 Tage im Alpine-Sync-Papierkorb.
 - **Viele Konflikte auf einmal:** Ordner (und ggf. Art) wählen, **Alle
   auswählen** (⌘A), rechts „Alle: Version dieses Macs behalten“ bzw. „Alle:
   Version von … übernehmen“. Jede Einheit wird dafür nur einmal erfasst.
@@ -194,8 +194,8 @@ auf die Mitteilung „MacSync: Konflikt“, oder
 | Git-Zustand (`git-state`) | HEAD/Branches/Index beider Macs geändert; nur als Ganzes übernehmbar | Auf einem Mac committen, dann dessen Stand übernehmen |
 | Groß-/Kleinschreibung (`case-collision`) | `todo.md` hier, `TODO.md` dort – für macOS derselbe Name | Die Seite mit der gewünschten Schreibweise übernehmen (Name wird mit übernommen) |
 
-Im Terminal: `macsync conflicts`, `macsync resolve <id>… --keep
-local|remote|both`, `macsync resolve --all [--unit <Ordner>] --keep …`.
+Im Terminal: `alpinesync conflicts`, `alpinesync resolve <id>… --keep
+local|remote|both`, `alpinesync resolve --all [--unit <Ordner>] --keep …`.
 
 ## 8. Grenzen und nächste Schritte
 

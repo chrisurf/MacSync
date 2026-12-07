@@ -1,4 +1,4 @@
-//! The only Git commands MacSync runs. None of them creates commits, refs,
+//! The only Git commands Alpine Sync runs. None of them creates commits, refs,
 //! branches, tags or stashes.
 //!
 //! `.git/config` is synced from the peer, so every call disables the config
@@ -26,7 +26,7 @@ pub fn available() -> bool {
 }
 
 /// `git update-index --refresh -q`: refresh the stat cache of the index after
-/// files were written by MacSync. Exit code 1 ("needs update") is expected
+/// files were written by Alpine Sync. Exit code 1 ("needs update") is expected
 /// when the working tree differs from the index and is not an error.
 pub fn refresh_index(work: &Path) -> io::Result<()> {
     let out =
@@ -109,7 +109,7 @@ pub(crate) mod tests {
         assert!(fsck_connectivity(d.path()).unwrap().is_err());
     }
 
-    /// A synced `.git/config` must not make MacSync run programs.
+    /// A synced `.git/config` must not make Alpine Sync run programs.
     #[test]
     fn fsmonitor_from_repo_config_is_not_run() {
         if !git_available() {

@@ -69,7 +69,7 @@ pub enum IpcRequest {
         #[serde(default)]
         all: bool,
     },
-    /// Remove every previous version from the MacSync trash.
+    /// Remove every previous version from the Alpine Sync trash.
     EmptyTrash,
     /// Resolve several conflicts with the same choice.
     ResolveMany {
@@ -86,7 +86,7 @@ pub enum IpcRequest {
     DismissGitNotice {
         unit: String,
     },
-    /// Telemetry events of both Macs since `since_ms` (`macsync diag`).
+    /// Telemetry events of both Macs since `since_ms` (`alpinesync diag`).
     Diag {
         since_ms: i64,
         #[serde(default = "yes")]
@@ -139,7 +139,7 @@ pub(crate) fn serve(path: &Path, node: Arc<Node>, shared: Arc<Shared>) -> Result
     let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     let busy = Arc::new(AtomicUsize::new(0));
-    std::thread::Builder::new().name("macsync-ipc".into()).spawn(move || {
+    std::thread::Builder::new().name("alpinesync-ipc".into()).spawn(move || {
         for conn in listener.incoming() {
             let Ok(stream) = conn else { continue };
             // Clients give up after a few seconds and ask again; without a
@@ -151,7 +151,7 @@ pub(crate) fn serve(path: &Path, node: Arc<Node>, shared: Arc<Shared>) -> Result
                 continue;
             }
             let (n, s, b) = (node.clone(), shared.clone(), busy.clone());
-            let spawned = std::thread::Builder::new().name("macsync-ipc-conn".into()).spawn(move || {
+            let spawned = std::thread::Builder::new().name("alpinesync-ipc-conn".into()).spawn(move || {
                 let _ = handle_conn(stream, &n, &s);
                 b.fetch_sub(1, Ordering::SeqCst);
             });

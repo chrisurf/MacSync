@@ -39,7 +39,7 @@ fn assert_clean_rename(reports: &[PullReport], p: &Pair) {
         assert!(!matches!(r.outcome, Outcome::Skipped(_) | Outcome::Deferred(_)), "{}: {:?}", r.unit, r.outcome);
     }
     for root in [p.ra(), p.rb()] {
-        let trash = root.join(".macsync/trash");
+        let trash = root.join(".alpinesync/trash");
         let n = fs::read_dir(&trash).map(|d| d.count()).unwrap_or(0);
         assert_eq!(n, 0, "trash not empty in {}", trash.display());
     }

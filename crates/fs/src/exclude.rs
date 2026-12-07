@@ -1,7 +1,7 @@
 //! Exclusion rules.
 //!
-//! MacSync synchronises *everything* below the root unless the user
-//! excludes it: macOS volume metadata files (switchable), MacSync's own
+//! Alpine Sync synchronises *everything* below the root unless the user
+//! excludes it: macOS volume metadata files (switchable), Alpine Sync's own
 //! private directory, the user's globs and the build and package folders of
 //! the [`ECOSYSTEMS`] switched off in the settings.
 //!
@@ -205,6 +205,8 @@ mod tests {
     fn defaults_and_globs() {
         let ex = Excludes::new(&["**/target".into(), "Scratch/*.tmp".into()], true).unwrap();
         assert!(ex.is_excluded("a/.DS_Store", ".DS_Store"));
+        assert!(ex.is_excluded(".alpinesync", ".alpinesync"));
+        assert!(ex.is_excluded(".alpinesync/trash/x", "x"));
         assert!(ex.is_excluded(".macsync", ".macsync"));
         assert!(ex.is_excluded(".macsync/trash/x", "x"));
         assert!(ex.is_excluded(".reposync", ".reposync"));

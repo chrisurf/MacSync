@@ -2,12 +2,12 @@ import AppKit
 
 /// Developer credits: shown in the About panel and in Settings → General.
 enum About {
-    static let company = "Alpine Perspective GmbH"
-    static let website = URL(string: "https://alpineperspective.com")!
+    static let company = Brand.company
+    static let website = Brand.website
 
     static func show() {
         let credits = NSMutableAttributedString(
-            string: "Entwickelt von \(company)\n",
+            string: "Herausgeber und Entwicklung: \(company)\n",
             attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])
         credits.append(NSAttributedString(
             string: "alpineperspective.com",

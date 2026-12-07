@@ -1,4 +1,4 @@
-//! A faulty or compromised peer must not make MacSync write outside the sync
+//! A faulty or compromised peer must not make Alpine Sync write outside the sync
 //! root: no paths below symbolic links, no entries that were not asked for.
 
 mod common;

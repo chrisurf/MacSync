@@ -156,7 +156,7 @@ fn deleted_folder_goes_with_its_build_folders() {
         assert!(!r.join("rs").exists(), "rs left in {r:?}");
         assert!(!r.join("web").exists(), "web left in {r:?}");
     }
-    // In MacSync's trash on B, not gone.
+    // In Alpine Sync's trash on B, not gone.
     let in_trash =
         std::fs::read_dir(b.trash_root()).unwrap().flatten().any(|tx| tx.path().join("rs/target/release/app").exists());
     assert!(in_trash, "build folder not in the trash");

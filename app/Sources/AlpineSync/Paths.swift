@@ -1,33 +1,62 @@
 import Foundation
 
+/// Environment variables: `ALPINESYNC_<key>`, or `MACSYNC_<key>` from before
+/// the renaming (like `macsync_fs::env_var`).
+enum Env {
+    static func value(_ key: String) -> String? {
+        let env = ProcessInfo.processInfo.environment
+        return env["ALPINESYNC_\(key)"] ?? env["MACSYNC_\(key)"]
+    }
+}
+
+/// Settings of the app up to 0.5 beta, when it was MacSync with its own
+/// bundle identifier: taken over once, so window sizes and choices stay.
+enum LegacyDefaults {
+    static let oldDomain = "com.alpineperspective.macsync"
+
+    static func migrate() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "migratedFromMacSync"),
+              let old = d.persistentDomain(forName: oldDomain) else { return }
+        for (key, value) in old {
+            // Launch at login belonged to the old app: offer it again, so the
+            // new app registers itself (see AppModel.launch).
+            if key == "offeredLaunchAtLogin" { continue }
+            let newKey = key.replacingOccurrences(of: "NSWindow Frame MacSync", with: "NSWindow Frame AlpineSync")
+            if d.object(forKey: newKey) == nil { d.set(value, forKey: newKey) }
+        }
+        d.set(true, forKey: "migratedFromMacSync")
+    }
+}
+
 /// File locations shared with the Rust side (see crates/daemon/src/config.rs).
 enum Paths {
     static let home = FileManager.default.homeDirectoryForCurrentUser
 
     static var config: URL {
-        if let p = ProcessInfo.processInfo.environment["MACSYNC_CONFIG"] { return URL(fileURLWithPath: p) }
-        return home.appendingPathComponent(".config/macsync/config.toml")
+        if let p = Env.value("CONFIG") { return URL(fileURLWithPath: p) }
+        return home.appendingPathComponent(".config/alpinesync/config.toml")
     }
 
     static var stateDir: URL {
         if let s = ConfigFile.load()?.string("state_dir") { return URL(fileURLWithPath: expand(s)) }
-        return home.appendingPathComponent("Library/Application Support/MacSync")
+        return home.appendingPathComponent("Library/Application Support/AlpineSync")
     }
 
     static var socket: URL { stateDir.appendingPathComponent("daemon.sock") }
 
-    static var logFile: URL { home.appendingPathComponent("Library/Logs/MacSync/daemon.log") }
+    static var logFile: URL { home.appendingPathComponent("Library/Logs/AlpineSync/daemon.log") }
 
-    /// `macsync` inside the app bundle (Contents/Helpers, next to the app
+    /// `alpinesync` inside the app bundle (Contents/Helpers, next to the app
     /// executable in Contents/MacOS); falls back to ~/.local/bin for development.
-    /// MACSYNC_BIN overrides it (development, e.g. target/debug/macsync).
+    /// ALPINESYNC_BIN overrides it (development, e.g. target/debug/alpinesync).
     static var binary: URL? {
-        if let p = ProcessInfo.processInfo.environment["MACSYNC_BIN"], FileManager.default.isExecutableFile(atPath: p) {
+        if let p = Env.value("BIN"), FileManager.default.isExecutableFile(atPath: p) {
             return URL(fileURLWithPath: p)
         }
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/macsync")
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/alpinesync")
         if FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
-        let dev = home.appendingPathComponent(".local/bin/macsync")
+        let dev = home.appendingPathComponent(".local/bin/alpinesync")
         return FileManager.default.isExecutableFile(atPath: dev.path) ? dev : nil
     }
 
@@ -44,7 +73,7 @@ enum Paths {
         ConfigFile.load()?.string("device_name") ?? Host.current().localizedName ?? "Mac"
     }
 
-    /// How long previous versions stay in the MacSync trash ("7 Tage").
+    /// How long previous versions stay in the Alpine Sync trash ("7 Tage").
     static var trashKeepText: String {
         let d = ConfigFile.load()?.int("trash_retention_days", in: "sync") ?? 7
         return d == 1 ? "1 Tag" : "\(d) Tage"

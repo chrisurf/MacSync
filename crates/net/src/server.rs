@@ -80,7 +80,7 @@ impl Server {
         let limits =
             Arc::new(Limits { handshakes: Handshakes::new(MAX_HANDSHAKES), bans: Bans::default(), paired: 0.into() });
         let peer: Arc<[u8]> = peer.into();
-        let thread = std::thread::Builder::new().name("macsync-server".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("alpinesync-server".into()).spawn(move || {
             for conn in listener.incoming() {
                 if stop2.load(Ordering::SeqCst) {
                     break;
@@ -93,7 +93,7 @@ impl Server {
                 let Ok(slot) = limits.handshakes.admit(&stream) else { continue };
                 let (identity, hello, peer, handler, limits) =
                     (identity.clone(), hello.clone(), peer.clone(), handler.clone(), limits.clone());
-                let _ = std::thread::Builder::new().name("macsync-conn".into()).spawn(move || {
+                let _ = std::thread::Builder::new().name("alpinesync-conn".into()).spawn(move || {
                     let s = SecureStream::accept(stream, &identity, &peer, HANDSHAKE_TIMEOUT);
                     drop(slot);
                     let s = match s {

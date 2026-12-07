@@ -2,13 +2,13 @@
 
 Fenster der Menüleisten-App, das eine ältere Kopie (ALT, links) mit einer
 neueren (NEU, rechts) vergleicht und fehlende oder neuere Dateien aus ALT nach
-NEU übernimmt. Die Logik liegt in Rust (`macsync dupes`), die App zeigt nur an
-und ruft das mitgelieferte `macsync` auf.
+NEU übernimmt. Die Logik liegt in Rust (`alpinesync dupes`), die App zeigt nur an
+und ruft das mitgelieferte `alpinesync` auf.
 
 ## Ablauf
 
 1. **Auswahl:** ALT und NEU über „Auswählen …“ oder Drag & Drop, ⇄ tauscht.
-   „Vergleichen“ startet `macsync dupes ALT NEU --json --files`.
+   „Vergleichen“ startet `alpinesync dupes ALT NEU --json --files`.
 2. **Reihenfolge:** Banner, wenn `order.status` `contradicted` oder `unknown`
    bei Gleichstand ist; „Seiten tauschen“ / „So lassen“.
 3. **Ansicht:** ein gemeinsamer Baum, links ALT, Mitte Zustand, rechts NEU,
@@ -19,7 +19,7 @@ und ruft das mitgelieferte `macsync` auf.
    Bilder nebeneinander.
 5. **Plan:** Aktionen sammeln sich unten, „Vorschläge“ übernimmt die
    vorgeschlagenen, „Ausführen“ fragt einmal nach und ruft
-   `macsync dupes ALT NEU --apply PLAN --json` auf; danach neue Prüfung.
+   `alpinesync dupes ALT NEU --apply PLAN --json` auf; danach neue Prüfung.
 
 ## Aktionen
 
@@ -40,7 +40,7 @@ die Dateien noch so sind wie beim Vergleich (`expect`); sonst wird sie
 
 ## Schnittstelle zur App
 
-### Vergleich: `macsync dupes ALT NEU --json --files`
+### Vergleich: `alpinesync dupes ALT NEU --json --files`
 
 JSON wie bisher (`Comparison`, siehe `crates/dupes/src/compare.rs`). Mit
 `--files` enthält `entries` auch die gleichen Dateien (`state: "same"`), damit
@@ -55,7 +55,7 @@ die App den ganzen Baum zeigen kann. Zusätzlich je Eintrag:
 
 Pfade sind relativ zu ALT bzw. NEU, mit `/`. Zeiten in ms seit 1970.
 
-### Ausführen: `macsync dupes ALT NEU --apply PLAN.json --json`
+### Ausführen: `alpinesync dupes ALT NEU --apply PLAN.json --json`
 
 ```json
 {
@@ -144,7 +144,7 @@ offline, schlägt das Lesen fehl (meist `os error 60`, Zeitüberschreitung).
   `"code":"cloud_unavailable"` und einem `error`, der die Datei nennt. Alle
   folgenden Aktionen mit Platzhaltern werden dann ohne Versuch ebenso
   gemeldet (die Cloud liefert ja nicht).
-- Vorab-Prüfung ohne Änderung: `macsync dupes ALT NEU --apply PLAN --probe
+- Vorab-Prüfung ohne Änderung: `alpinesync dupes ALT NEU --apply PLAN --probe
   --json` gibt eine Zeile aus und liest dafür nur die kleinste
   Platzhalter-Datei des Plans an (sie wird dabei heruntergeladen):
 

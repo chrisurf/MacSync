@@ -40,7 +40,7 @@ fn the_whole_unit_of_this_mac_wins() {
     assert!(!p.rb().join("w/only-b.txt").exists(), "only on B: removed");
     assert!(p.b.store().conflicts(false).unwrap().is_empty());
     p.assert_identical();
-    // Kept in B's MacSync trash.
+    // Kept in B's Alpine Sync trash.
     let trash = p.b.trash_root();
     let kept: Vec<String> =
         walk(&trash).into_iter().filter(|f| f.ends_with("only-b.txt") || f.ends_with("b.txt")).collect();

@@ -21,9 +21,12 @@ use zeroize::Zeroizing;
 
 use crate::identity::Identity;
 
-pub const SERVICE: &str = "_macsync._tcp.local.";
-pub const PAIR_SERVICE: &str = "_macsync-pair._tcp.local.";
+pub const SERVICE: &str = "_alpinesync._tcp.local.";
+/// At most 15 characters before `._tcp` (RFC 6763): exactly 15.
+pub const PAIR_SERVICE: &str = "_alpinesync-pair._tcp.local.";
 
+// Domain separation from the MacSync era, kept on purpose when the product
+// became Alpine Sync: a new string would change derived values (ADR-0013).
 const BLIND_CONTEXT: &[u8] = b"macsync-mdns-v1";
 
 /// Hours since the Unix epoch: the rotation period of blinded ids.
@@ -90,7 +93,7 @@ impl Advertiser {
         let mut hour = current_hour();
         let mut fullname = register(&daemon, SERVICE, &blinding.own_id(hour), port, &[("v", "2")])?;
         let (d2, s2) = (daemon.clone(), stop.clone());
-        std::thread::Builder::new().name("macsync-mdns".into()).spawn(move || {
+        std::thread::Builder::new().name("alpinesync-mdns".into()).spawn(move || {
             while !s2.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_secs(1));
                 let now = current_hour();
@@ -119,7 +122,7 @@ impl Advertiser {
 
 /// Register `instance` (also used as neutral host name); returns the full name.
 fn register(daemon: &ServiceDaemon, ty: &str, instance: &str, port: u16, props: &[(&str, &str)]) -> Result<String> {
-    let host = format!("macsync-{instance}.local.");
+    let host = format!("alpinesync-{instance}.local.");
     let info = ServiceInfo::new(ty, instance, &host, "", port, props)?.enable_addr_auto();
     let fullname = info.get_fullname().to_string();
     daemon.register(info)?;

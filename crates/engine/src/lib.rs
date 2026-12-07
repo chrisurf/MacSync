@@ -252,16 +252,24 @@ impl Engine {
         std::fs::create_dir_all(&cfg.root)?;
         std::fs::create_dir_all(&cfg.state_dir)?;
         let private = cfg.root.join(macsync_fs::PRIVATE_DIR);
-        // Staging and trash from the RepoSync era (≤ 0.2.x) move along.
-        let legacy = cfg.root.join(macsync_fs::LEGACY_PRIVATE_DIR);
-        if legacy.is_dir() && !private.exists() {
-            std::fs::rename(&legacy, &private)?;
+        // Staging and trash under an earlier name (MacSync, RepoSync) move
+        // along; the trash rows in the database follow below.
+        let mut moved_from = None;
+        for name in macsync_fs::LEGACY_PRIVATE_DIRS {
+            let legacy = cfg.root.join(name);
+            if legacy.is_dir() && !private.exists() {
+                std::fs::rename(&legacy, &private)?;
+                moved_from = Some(legacy);
+            }
         }
         std::fs::create_dir_all(private.join("staging"))?;
         std::fs::create_dir_all(private.join("trash"))?;
         // Keep Spotlight away from staging and trash.
         let _ = std::fs::write(private.join(".metadata_never_index"), b"");
         let store = Store::open(&macsync_store::db_path(&cfg.state_dir)?)?;
+        if let Some(from) = moved_from {
+            store.rebase_paths(&from.to_string_lossy(), &private.to_string_lossy())?;
+        }
         let case_insensitive = macsync_fs::ops::is_case_insensitive(&private).unwrap_or(false);
         let engine = Engine {
             cfg,
@@ -525,10 +533,10 @@ fn new_tx_id() -> String {
 }
 
 /// Unit names are relative paths; they must never point into a `.git`
-/// directory or MacSync's private directory.
+/// directory or Alpine Sync's private directory.
 pub fn validate_unit_name(name: &str) -> Result<()> {
     macsync_core::path::validate_unit(name).map_err(anyhow::Error::msg)?;
-    if name.split('/').any(|c| c == ".git" || c == macsync_fs::PRIVATE_DIR) {
+    if name.split('/').any(|c| c == ".git" || macsync_fs::is_private(c)) {
         anyhow::bail!("invalid unit name {name:?}");
     }
     Ok(())

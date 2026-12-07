@@ -1,4 +1,4 @@
-//! Pure, I/O-free core of MacSync.
+//! Pure, I/O-free core of Alpine Sync.
 //!
 //! Everything in here is deterministic and side-effect free so that it can be
 //! covered by property-based tests: content hashes, entries, version vectors,

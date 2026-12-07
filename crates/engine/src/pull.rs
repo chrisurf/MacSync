@@ -719,7 +719,7 @@ impl Engine {
                             unit,
                             "warning",
                             &path,
-                            "hook changed by sync (never executed by MacSync)",
+                            "hook changed by sync (never executed by Alpine Sync)",
                             "",
                         );
                     } else if path == ".git/config" && local_live.is_some() {
@@ -727,7 +727,7 @@ impl Engine {
                             unit,
                             "warning",
                             &path,
-                            "git config changed by sync (MacSync ignores its programs)",
+                            "git config changed by sync (Alpine Sync ignores its programs)",
                             "",
                         );
                     }

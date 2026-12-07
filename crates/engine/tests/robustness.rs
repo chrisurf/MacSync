@@ -126,7 +126,7 @@ fn network_failure_mid_transfer_leaves_old_state() {
         assert!(matches!(d.outcome, Outcome::Failed(_)), "{:?}", d.outcome);
         assert_eq!(snapshot(&p.rb()), before, "partial state visible after failure at call {ok}");
         assert!(p.b.store().tx_pending().unwrap().is_empty());
-        assert!(fs::read_dir(p.rb().join(".macsync/staging")).unwrap().next().is_none(), "staging cleaned");
+        assert!(fs::read_dir(p.rb().join(".alpinesync/staging")).unwrap().next().is_none(), "staging cleaned");
     }
     // The connection is back: everything arrives.
     p.sync();
@@ -195,7 +195,7 @@ fn database_loss_never_overwrites_local_data() {
     let cfg = p.b.config().clone();
     let Pair { a, b, dir } = p;
     drop(b);
-    for f in ["macsync.db", "macsync.db-wal", "macsync.db-shm"] {
+    for f in ["alpinesync.db", "alpinesync.db-wal", "alpinesync.db-shm"] {
         let _ = fs::remove_file(cfg.state_dir.join(f));
     }
     let b = Engine::open(cfg).unwrap();

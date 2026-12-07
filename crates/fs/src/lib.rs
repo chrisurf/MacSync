@@ -16,18 +16,29 @@ use std::path::{Path, PathBuf};
 
 use macsync_core::entry::ROOT_UNIT;
 
-/// Name of MacSync's private directory inside the root.
-pub const PRIVATE_DIR: &str = ".macsync";
-/// Its name up to 0.2.x (RepoSync). Renamed when the engine opens; always
-/// excluded, so a leftover is never synchronised.
-pub const LEGACY_PRIVATE_DIR: &str = ".reposync";
+/// Name of Alpine Sync's private directory inside the root.
+pub const PRIVATE_DIR: &str = ".alpinesync";
+/// Its earlier names: MacSync (0.3–0.5 beta), RepoSync (≤ 0.2.x). Renamed when the
+/// engine opens; always excluded, so a leftover is never synchronised.
+pub const LEGACY_PRIVATE_DIRS: &[&str] = &[".macsync", ".reposync"];
 
-/// True for MacSync's private directory (current or legacy name) and
-/// everything inside it; `root_rel` is relative to the sync root.
+/// True for the private directory (current or earlier name) and everything
+/// inside it; `root_rel` is relative to the sync root.
 pub fn is_private(root_rel: &str) -> bool {
-    [PRIVATE_DIR, LEGACY_PRIVATE_DIR]
-        .iter()
+    std::iter::once(&PRIVATE_DIR)
+        .chain(LEGACY_PRIVATE_DIRS)
         .any(|d| root_rel == *d || root_rel.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
+}
+
+/// Environment variable `ALPINESYNC_<key>`, or `MACSYNC_<key>` from before the
+/// renaming (0.3 – 0.5 beta), so existing scripts keep working.
+pub fn env_var(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(format!("ALPINESYNC_{key}")).or_else(|| std::env::var_os(format!("MACSYNC_{key}")))
+}
+
+/// [`env_var`] as a string (`None` if unset or not UTF-8).
+pub fn env_string(key: &str) -> Option<String> {
+    env_var(key).and_then(|v| v.into_string().ok())
 }
 
 /// Absolute directory of a unit.

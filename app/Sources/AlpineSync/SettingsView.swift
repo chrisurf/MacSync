@@ -20,6 +20,16 @@ private struct GeneralTab: View {
     @State private var cliMessage: String?
 
     var body: some View {
+        VStack(spacing: 0) {
+            BrandHeader(subtitle: "Version \(Bundle.main.shortVersion) · \(Brand.company)")
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+            form
+        }
+    }
+
+    private var form: some View {
         Form {
             Toggle("Bei Anmeldung starten", isOn: Binding(
                 get: { model.launchAtLogin },
@@ -28,12 +38,12 @@ private struct GeneralTab: View {
                 .onChange(of: notifyConflicts) { _, on in if on { model.requestNotificationPermission() } }
             LabeledContent("Befehlszeile") {
                 VStack(alignment: .trailing) {
-                    Button("Werkzeug „macsync“ installieren") { cliMessage = model.installCommandLineTool() }
+                    Button("Werkzeug „alpinesync“ installieren") { cliMessage = model.installCommandLineTool() }
                     if let m = cliMessage { Text(m).font(.caption).foregroundStyle(.secondary) }
                 }
             }
             LabeledContent("Version", value: Bundle.main.shortVersion)
-            LabeledContent("Entwickelt von") {
+            LabeledContent("Herausgeber") {
                 VStack(alignment: .trailing) {
                     Text(About.company)
                     Link("alpineperspective.com", destination: About.website)
@@ -116,7 +126,7 @@ private struct SyncTab: View {
                     }
                 }
             } header: {
-                Text("MacSync-Papierkorb")
+                Text("Alpine-Sync-Papierkorb")
             } footer: {
                 Text("Frühere Fassungen von Dateien, die der andere Mac ersetzt oder gelöscht hat. Gelöscht wird, was zuerst eintritt: Ablauf der Tage oder Überschreiten der Größe (älteste zuerst). Wird die Platte zu voll für einen Abgleich, gehen die ältesten Fassungen ebenfalls zuerst.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -176,7 +186,7 @@ private struct DeviceTab: View {
                 Toggle("In unbekannten Netzen unsichtbar", isOn: Binding(
                     get: { model.config?.bool("hide_in_unknown_networks", in: "peer") ?? false },
                     set: { model.setConfig("hide_in_unknown_networks", $0, in: "peer") }))
-                    .help("In Netzen, in denen MacSync den anderen Mac noch nie erreicht hat (Café, Hotel), öffnet es keinen Port und kündigt sich nicht an; es verbindet sich nur selbst zum anderen Mac. Bekannt ist ein Netz nach der Kopplung, nach dem ersten Kontakt oder über „Diesem Netz vertrauen“ im Menü.")
+                    .help("In Netzen, in denen Alpine Sync den anderen Mac noch nie erreicht hat (Café, Hotel), öffnet es keinen Port und kündigt sich nicht an; es verbindet sich nur selbst zum anderen Mac. Bekannt ist ein Netz nach der Kopplung, nach dem ersten Kontakt oder über „Diesem Netz vertrauen“ im Menü.")
             }
             Section("Gekoppelter Mac") {
                 if let peer = model.status?.peer {

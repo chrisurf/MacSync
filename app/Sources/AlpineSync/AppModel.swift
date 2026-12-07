@@ -3,7 +3,7 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 
-/// Status as reported by `macsync status --json` / the daemon socket.
+/// Status as reported by `alpinesync status --json` / the daemon socket.
 struct Status: Decodable {
     struct Peer: Decodable {
         var address: String?
@@ -73,7 +73,7 @@ struct Status: Decodable {
     /// Bytes served to the other Mac so far, and when the last ones went out.
     var servedBytes: Int64?
     var servedMs: Int64?
-    /// The MacSync trash on this Mac (previous versions).
+    /// The Alpine Sync trash on this Mac (previous versions).
     struct Trash: Decodable {
         var folders: Int
         var bytes: Int64
@@ -207,7 +207,7 @@ final class AppModel: ObservableObject {
     private var progressAt: Date?
     @Published var lastError: String?
     /// Version of the bundled helper (what a (re)started daemon runs) and of
-    /// the running daemon, as `macsync --version` prints them.
+    /// the running daemon, as `alpinesync --version` prints them.
     @Published private(set) var helperVersion: String?
     @Published private(set) var daemonVersion: String?
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -224,33 +224,34 @@ final class AppModel: ObservableObject {
 
     func launch() {
         Task { helperVersion = await Task.detached { Version.helper(Paths.binary) }.value }
+        LegacyDefaults.migrate()
         CLI.migrate()
         if isConfigured {
             daemon.start()
             // Already set up (CLI or RepoSync 0.2.0): start at login like
             // the setup assistant would – once; the user can turn it off.
             // Not for test/demo setups with their own configuration.
-            let standard = ProcessInfo.processInfo.environment["MACSYNC_CONFIG"] == nil
+            let standard = Env.value("CONFIG") == nil
             if standard, !UserDefaults.standard.bool(forKey: "offeredLaunchAtLogin") {
                 UserDefaults.standard.set(true, forKey: "offeredLaunchAtLogin")
                 setLaunchAtLogin(true)
             }
-        } else if ProcessInfo.processInfo.environment["MACSYNC_RECONCILE"] == nil {
+        } else if Env.value("RECONCILE") == nil {
             SetupWindow.shared.show()
         }
-        // `open -a MacSync --args --manager [Ordner]` opens the sync manager directly.
+        // `open -a "Alpine Sync" --args --manager [Ordner]` opens the sync manager directly.
         let args = CommandLine.arguments
         if isConfigured, let i = args.firstIndex(of: "--manager") {
             let path = args.indices.contains(i + 1) && !args[i + 1].hasPrefix("-") ? args[i + 1] : nil
             ManagerWindow.shared.show(path: path)
         }
-        // `open -a MacSync --args --conflicts [id]` opens the conflict view.
+        // `open -a "Alpine Sync" --args --conflicts [id]` opens the conflict view.
         if isConfigured, let i = args.firstIndex(of: "--conflicts") {
             ConflictsWindow.shared.show(select: args.indices.contains(i + 1) ? Int64(args[i + 1]) : nil)
         }
-        // MACSYNC_RECONCILE="ALT|NEU" opens the folder reconcile and compares
-        // (screenshots with MACSYNC_SNAPSHOT, see ReconcileWindow).
-        if let r = ProcessInfo.processInfo.environment["MACSYNC_RECONCILE"] {
+        // ALPINESYNC_RECONCILE="ALT|NEU" opens the folder reconcile and compares
+        // (screenshots with ALPINESYNC_SNAPSHOT, see ReconcileWindow).
+        if let r = Env.value("RECONCILE") {
             let parts = r.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             ReconcileWindow.shared.show(old: parts.first.flatMap { $0.isEmpty ? nil : $0 },
                                         new: parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil)
@@ -402,9 +403,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// "MacSync 0.5.0 (0309498)".
+    /// "Alpine Sync 0.5.0 (0309498)".
     var versionLine: String {
-        "MacSync " + (helperVersion.map(Version.short) ?? Version.bundle() ?? "")
+        "Alpine Sync " + (helperVersion.map(Version.short) ?? Version.bundle() ?? "")
     }
 
     /// Build of the daemon that was last replaced, so a daemon that keeps
@@ -463,11 +464,11 @@ final class AppModel: ObservableObject {
         saveAndRestart(c)
     }
 
-    /// Remove every previous version from the MacSync trash, after asking.
+    /// Remove every previous version from the Alpine Sync trash, after asking.
     func emptyTrash() {
         let size = status?.trash.map { Activity.bytes($0.bytes) }
         let alert = NSAlert()
-        alert.messageText = "MacSync-Papierkorb leeren?"
+        alert.messageText = "Alpine-Sync-Papierkorb leeren?"
         alert.informativeText = "Alle früheren Fassungen\(size.map { " (\($0))" } ?? "") werden endgültig gelöscht und lassen sich nicht mehr wiederherstellen. Deine aktuellen Dateien bleiben unberührt."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Abbrechen")
@@ -477,7 +478,7 @@ final class AppModel: ObservableObject {
         send(["cmd": "empty-trash"], timeout: 300)
     }
 
-    /// Remember the current network: MacSync listens here again although it
+    /// Remember the current network: Alpine Sync listens here again although it
     /// hides in unknown networks.
     func trustNetwork() { send(["cmd": "trust-network"]) }
 
@@ -524,12 +525,12 @@ final class AppModel: ObservableObject {
     }
 
     /// Events of both Macs of the last two hours on one time line
-    /// (`macsync diag`), as a file on the Desktop, shown in the Finder.
+    /// (`alpinesync diag`), as a file on the Desktop, shown in the Finder.
     func saveDiagnosis() {
         let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "")
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        let file = desktop.appendingPathComponent("MacSync-Diagnose-\(stamp).txt")
+        let file = desktop.appendingPathComponent("AlpineSync-Diagnose-\(stamp).txt")
         Task {
             do {
                 _ = try await CLI.run(["diag", "--minutes", "120", "--out", file.path])
@@ -545,11 +546,11 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: Paths.expand(root)))
     }
 
-    /// Symlink ~/.local/bin/macsync → the binary inside the app.
+    /// Symlink ~/.local/bin/alpinesync → the binary inside the app.
     func installCommandLineTool() -> String {
-        guard let bin = Paths.binary else { return "macsync nicht gefunden" }
+        guard let bin = Paths.binary else { return "alpinesync nicht gefunden" }
         let dir = Paths.home.appendingPathComponent(".local/bin")
-        let link = dir.appendingPathComponent("macsync")
+        let link = dir.appendingPathComponent("alpinesync")
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil
@@ -557,7 +558,7 @@ final class AppModel: ObservableObject {
                 try FileManager.default.removeItem(at: link)
             }
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: bin)
-            return "Installiert: ~/.local/bin/macsync"
+            return "Installiert: ~/.local/bin/alpinesync"
         } catch {
             return "Fehler: \(error.localizedDescription)"
         }
@@ -569,7 +570,7 @@ final class AppModel: ObservableObject {
         defer { lastConflicts = n }
         guard n > lastConflicts, UserDefaults.standard.object(forKey: "notifyConflicts") as? Bool ?? true else { return }
         let content = UNMutableNotificationContent()
-        content.title = "MacSync: Konflikt"
+        content.title = "Alpine Sync: Konflikt"
         content.body = (n == 1 ? "Eine Datei wurde auf beiden Macs geändert." : "\(n) Dateien wurden auf beiden Macs geändert.")
             + " Klicken zum Anzeigen und Lösen."
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "conflicts", content: content, trigger: nil))
@@ -583,7 +584,7 @@ final class AppModel: ObservableObject {
         for u in units where !reportedNoSpace.contains(u.name) {
             guard let line = u.noSpaceLine else { continue }
             let content = UNMutableNotificationContent()
-            content.title = "MacSync: Kein Speicherplatz"
+            content.title = "Alpine Sync: Kein Speicherplatz"
             content.body = line
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "nospace-\(u.name)", content: content, trigger: nil))
         }

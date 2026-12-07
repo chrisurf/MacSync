@@ -1,25 +1,25 @@
 # Duplikate finden
 
-`macsync dupes` zeigt, welche Ordner und Dateien unter **gleichem Namen**
+`alpinesync dupes` zeigt, welche Ordner und Dateien unter **gleichem Namen**
 mehrfach vorkommen und **welche Kopie die aktuelle ist**. Es liest nur –
 nichts wird verschoben, geändert oder gelöscht (Ausnahme: `--apply`, siehe
 unten). Eine Konfiguration oder ein
 gekoppelter Mac ist nicht nötig.
 
 ```sh
-macsync dupes ~/Dokumente                  # Duplikate innerhalb eines Ordners
-macsync dupes /Volumes/Backup ~/Dokumente  # ALT gegen NEU: was aus ALT kann weg?
-macsync dupes ~/Dokumente --all            # alle Treffer statt der grössten
-macsync dupes ~/Dokumente --json           # maschinenlesbar (für die App)
+alpinesync dupes ~/Dokumente                  # Duplikate innerhalb eines Ordners
+alpinesync dupes /Volumes/Backup ~/Dokumente  # ALT gegen NEU: was aus ALT kann weg?
+alpinesync dupes ~/Dokumente --all            # alle Treffer statt der grössten
+alpinesync dupes ~/Dokumente --json           # maschinenlesbar (für die App)
 make dupes DIR=~/Dokumente [DIR2=…] [ARGS=-v|-vv|--all]
 ```
 
 ## Ältere mit neuerer Kopie vergleichen
 
 ```sh
-macsync dupes ALT NEU        # pro Hauptordner eine Zeile
-macsync dupes ALT NEU -v     # dazu die Unterordner, die nicht weg können
-macsync dupes ALT NEU -vv    # dazu die einzelnen Dateien
+alpinesync dupes ALT NEU        # pro Hauptordner eine Zeile
+alpinesync dupes ALT NEU -v     # dazu die Unterordner, die nicht weg können
+alpinesync dupes ALT NEU -vv    # dazu die einzelnen Dateien
 ```
 
 Mit zwei Ordnern beantwortet `dupes` eine Frage: **Was aus ALT kann weg?**
@@ -53,8 +53,8 @@ Festplattenvollzugriff geben). Die frühere Suche nach gleichnamigen Ordnern
 ## Übernehmen: `--files` und `--apply`
 
 ```sh
-macsync dupes ALT NEU --json --files            # auch die identischen Dateien
-macsync dupes ALT NEU --apply PLAN.json [--json] # einen Plan ausführen
+alpinesync dupes ALT NEU --json --files            # auch die identischen Dateien
+alpinesync dupes ALT NEU --apply PLAN.json [--json] # einen Plan ausführen
 ```
 
 `--files` listet in `entries` auch die gleichen Dateien (`state: "same"`),
@@ -68,7 +68,7 @@ liest ihn von stdin). Es wird nie überschrieben oder endgültig gelöscht:
 Kopien gehen über eine temporäre Datei, werden per BLAKE3 bestätigt und
 behalten Datum, Rechte und erweiterte Attribute; ersetzte NEU-Dateien und
 verschobene ALT-Quellen landen im macOS-Papierkorb (`/usr/bin/trash`, sonst
-`~/.Trash`; `MACSYNC_TRASH_DIR` lenkt das für Tests um). Hat sich eine Datei
+`~/.Trash`; `ALPINESYNC_TRASH_DIR` lenkt das für Tests um). Hat sich eine Datei
 seit dem Vergleich geändert, wird die Aktion übersprungen. Format und Ausgabe:
 [reconcile.md](reconcile.md).
 
@@ -149,7 +149,7 @@ Beispiel:
 
 ## Nächste Schritte
 
-1. ✅ Erkennung (`macsync dupes`, Text und JSON)
+1. ✅ Erkennung (`alpinesync dupes`, Text und JSON)
 2. Mit echten Ordnern testen, Regeln nachschärfen
 3. App: Fenster „Duplikate …“ – Ordner wählen, Ergebnisse, Quick Look,
    „Im Finder zeigen“

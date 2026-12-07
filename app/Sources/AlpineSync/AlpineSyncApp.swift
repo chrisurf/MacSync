@@ -3,20 +3,20 @@ import SwiftUI
 import UserNotifications
 
 @main
-struct MacSyncApp: App {
+struct AlpineSyncApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel.shared
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent().environmentObject(model)
+            MenuContent().environmentObject(model).tint(Brand.accent)
         } label: {
             Image(nsImage: MenuIcon.image(for: model.state, frame: model.spinFrame)).renderingMode(.original)
         }
         .menuBarExtraStyle(.menu)
 
         Settings {
-            SettingsView().environmentObject(model)
+            SettingsView().environmentObject(model).tint(Brand.accent)
         }
     }
 }
@@ -26,16 +26,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
-        // `pkill MacSync` (e.g. by the installer): stop the daemon cleanly.
+        // `pkill Alpine Sync` (e.g. by the installer): stop the daemon cleanly.
         signal(SIGTERM, SIG_IGN)
         let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         src.setEventHandler { MainActor.assumeIsolated { AppModel.shared.quit() } }
         src.resume()
         sigterm = src
-        // Another MacSync runs, or the installed copy should be used instead.
+        // Another Alpine Sync runs, or the installed copy should be used instead.
         guard MainActor.assumeIsolated({ Version.launchChecks() }) else { return }
         MainActor.assumeIsolated { AppModel.shared.launch() }
-        // Test hook: MACSYNC_COMPARE="OLD|NEW" opens the file comparison.
+        // Test hook: ALPINESYNC_COMPARE="OLD|NEW" opens the file comparison.
         MainActor.assumeIsolated { FileCompare.launchHookIfRequested() }
     }
 
@@ -80,7 +80,7 @@ struct MenuContent: View {
             Text("↔ \(peer) · \(model.status?.peerOnline == true ? "verbunden" : "nicht erreichbar")")
         }
         if model.status?.network?.hidden == true {
-            Text("Fremdes Netz – MacSync unsichtbar")
+            Text("Fremdes Netz – Alpine Sync unsichtbar")
             Button("Diesem Netz vertrauen") { model.trustNetwork() }
         }
         if let e = model.lastError {
@@ -109,13 +109,13 @@ struct MenuContent: View {
             .keyboardShortcut("o")
         Divider()
         Text(model.versionLine)
-        Button("Über MacSync") { About.show() }
+        Button("Über Alpine Sync") { About.show() }
         SettingsLink { Text("Einstellungen …") }
             .keyboardShortcut(",")
         Button("Protokoll anzeigen") { model.openLog() }
         Button("Diagnose beider Macs sichern") { model.saveDiagnosis() }
         Divider()
-        Button("MacSync beenden") { model.quit() }
+        Button("Alpine Sync beenden") { model.quit() }
             .keyboardShortcut("q")
     }
 

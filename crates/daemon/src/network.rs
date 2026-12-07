@@ -15,7 +15,7 @@ const MAX_KNOWN: usize = 64;
 /// the database does not hold the address itself. `None` without a gateway.
 /// `MACSYNC_NETWORK_ID` overrides it (tests).
 pub fn current() -> Option<String> {
-    if let Ok(id) = std::env::var("MACSYNC_NETWORK_ID") {
+    if let Some(id) = macsync_fs::env_string("NETWORK_ID") {
         return Some(id).filter(|s| !s.is_empty());
     }
     let gw = parse_gateway(&run("route", &["-n", "get", "default"])?)?;
@@ -24,6 +24,7 @@ pub fn current() -> Option<String> {
 }
 
 pub fn id_of(mac: &str) -> String {
+    // Kept from the MacSync era: trusted networks stay known (ADR-0013).
     hex::encode(&blake3::derive_key("macsync-network-v1", mac.to_ascii_lowercase().as_bytes())[..8])
 }
 

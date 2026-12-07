@@ -37,7 +37,7 @@ pub use apply::{
 pub use compare::{compare, Comparison, Counts, Entry, Folder, FolderStatus, Order, OrderStatus, State};
 
 /// Names never looked at: Mac metadata, Git internals, dependencies, build and
-/// cache folders, MacSync's private folder. Folders containing a
+/// cache folders, Alpine Sync's private folder. Folders containing a
 /// `CACHEDIR.TAG` (e.g. Rust's `target`) are skipped as well.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
     ".DS_Store",
@@ -60,6 +60,7 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
     ".cache",
     ".pytest_cache",
     ".mypy_cache",
+    ".alpinesync",
     ".macsync",
     ".reposync",
 ];

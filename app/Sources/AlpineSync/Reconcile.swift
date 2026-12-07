@@ -3,9 +3,9 @@ import SwiftUI
 
 // Folder reconcile ("Ordnerabgleich"): an older copy (ALT) next to the current
 // one (NEU), see docs/reconcile.md. The comparison and the actions run in
-// `macsync dupes`; this side shows the tree and collects the plan.
+// `alpinesync dupes`; this side shows the tree and collects the plan.
 
-// MARK: - JSON of `macsync dupes ALT NEU --json --files` (crates/dupes/src/compare.rs)
+// MARK: - JSON of `alpinesync dupes ALT NEU --json --files` (crates/dupes/src/compare.rs)
 
 enum FileState: String, Decodable, CaseIterable, Sendable {
     case same, updated, moved, oldNewer = "old_newer", unclear, onlyOld = "only_old", onlyNew = "only_new", unreadable
@@ -396,7 +396,7 @@ struct ApplyReport: Identifiable {
     var bytes: Int64 = 0
     /// Stopped with „Abbrechen“.
     var wasCancelled = false
-    /// macsync confirmed the stop (summary line): no partial copy is left.
+    /// alpinesync confirmed the stop (summary line): no partial copy is left.
     var cleanStop = false
     /// Finished copies whose ALT side is still there: candidates for `trash_old`.
     var offers: [TrashOffer] = []
@@ -416,8 +416,8 @@ struct CloudProbe {
     var error: String?
     var files = 0
     var bytes: Int64 = 0
-    /// Per plan node, when macsync reports it per action: still in the cloud,
-    /// and what macsync will really copy (a folder copy takes everything in
+    /// Per plan node, when alpinesync reports it per action: still in the cloud,
+    /// and what alpinesync will really copy (a folder copy takes everything in
     /// it, also what the comparison leaves out).
     var perNode: [Int: Int64] = [:]
     var sizes: [Int: (bytes: Int64, files: Int)] = [:]
@@ -480,7 +480,7 @@ struct ApplyRun {
     var codes: [String?]
     /// To be downloaded from the cloud first (from the `start` line).
     var cloudBytes: [Int64]
-    /// A `start` line came: progress by bytes, else by actions (older macsync).
+    /// A `start` line came: progress by bytes, else by actions (older alpinesync).
     var byBytes = false
     var current: Int?
     /// Bytes of the running action so far, and the file it is at.
@@ -494,7 +494,7 @@ struct ApplyRun {
     var droppedBytes: Int64 = 0
     /// Copied bytes over the last seconds, for the rate.
     var samples: [(Date, Int64)] = []
-    /// Last line from macsync: without one for a while rate and ETA are stale.
+    /// Last line from alpinesync: without one for a while rate and ETA are stale.
     var lastData = Date()
     var running = true
     var cancelling = false
@@ -596,7 +596,7 @@ final class ReconcileModel: ObservableObject {
     @Published private(set) var comparing = false
     @Published private(set) var started = Date()
     @Published private(set) var comparison: DupesComparison?
-    /// `false` with an older macsync without `--files` (no identical files listed).
+    /// `false` with an older alpinesync without `--files` (no identical files listed).
     @Published private(set) var complete = true
     @Published private(set) var nodes: [RNode] = []
     @Published private(set) var rows: [RNode] = []
@@ -689,7 +689,7 @@ final class ReconcileModel: ObservableObject {
     private func finished(_ o: String, _ n: String, files: Bool, gen: Int, status: Int32, err: String, text: String) {
         guard gen == generation else { return }
         process = nil
-        // Exit code 2 = usage error: a macsync without `--files`.
+        // Exit code 2 = usage error: a alpinesync without `--files`.
         if status == 2 && files {
             run(o, n, files: false)
             return
@@ -710,7 +710,7 @@ final class ReconcileModel: ObservableObject {
             guard gen == generation else { return }
             comparing = false
             guard let built else {
-                fail("Unerwartete Ausgabe von macsync dupes")
+                fail("Unerwartete Ausgabe von alpinesync dupes")
                 return
             }
             load(built.0, built.1, complete: files)
@@ -754,7 +754,7 @@ final class ReconcileModel: ObservableObject {
     }
 
     private func remember(_ o: String, _ n: String) {
-        guard ProcessInfo.processInfo.environment["MACSYNC_RECONCILE"] == nil else { return }
+        guard Env.value("RECONCILE") == nil else { return }
         recent.removeAll { $0 == [o, n] }
         recent.insert([o, n], at: 0)
         recent = Array(recent.prefix(5))
@@ -918,7 +918,7 @@ final class ReconcileModel: ObservableObject {
         if n.isDir {
             guard n.id != 0, n.inOld else { return [] }
             if !n.inNew { return [.copy, .move] }
-            // Only identical copies: macsync checks every file by checksum.
+            // Only identical copies: alpinesync checks every file by checksum.
             return n.folderState == .identical ? [.trashOld] : []
         }
         switch n.fileState {
@@ -1083,7 +1083,7 @@ final class ReconcileModel: ObservableObject {
             .sorted { ($0.item.bytes, $1.path) > ($1.item.bytes, $0.path) }
     }
 
-    /// A plan item with macsync's sizes once the probe has them.
+    /// A plan item with alpinesync's sizes once the probe has them.
     private func sized(_ id: Int) -> PlanItem {
         let it = plan[id]!
         guard let s = probe?.sizes[id] else { return it }
@@ -1112,7 +1112,7 @@ final class ReconcileModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.showingPlan = true }
     }
 
-    /// macsync's reason in German where the user has to act on it.
+    /// alpinesync's reason in German where the user has to act on it.
     nonisolated static func reason(_ error: String) -> String {
         if error.contains(".git differs in NEU") {
             return "Git-Historie weicht ab (.git) – ALT könnte Commits/Branches haben, die NEU fehlen"
@@ -1189,7 +1189,7 @@ final class ReconcileModel: ObservableObject {
     }
 
     /// `--probe`: reads only the smallest placeholder file of the plan. An
-    /// older macsync without it is skipped silently.
+    /// older alpinesync without it is skipped silently.
     func checkCloud() {
         guard let c = comparison, !probing else { return }
         let ordered = planOrder
@@ -1258,7 +1258,7 @@ final class ReconcileModel: ObservableObject {
     }
 
     /// „In ALT löschen“ after a run: what was copied goes from ALT to the
-    /// Trash, after macsync found identical copies in NEU.
+    /// Trash, after alpinesync found identical copies in NEU.
     func trashOld(_ offers: [TrashOffer], confirmed: Bool = false) {
         guard comparison != nil, !offers.isEmpty, !applying else { return }
         if !confirmed && !confirmTrash(offers) { return }
@@ -1284,7 +1284,7 @@ final class ReconcileModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Writes the plan file and runs `macsync dupes ALT NEU --apply`.
+    /// Writes the plan file and runs `alpinesync dupes ALT NEU --apply`.
     private func launch(_ actions: [RunAction]) {
         guard let c = comparison, !actions.isEmpty, let file = writePlan(actions) else { return }
         run = ApplyRun(actions)
@@ -1302,7 +1302,7 @@ final class ReconcileModel: ObservableObject {
     }
 
     private func writePlan(_ actions: [RunAction]) -> URL? {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("macsync-plan-\(UUID().uuidString).json")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("alpinesync-plan-\(UUID().uuidString).json")
         do {
             try JSONSerialization.data(withJSONObject: ["actions": actions.map(\.json)], options: [.prettyPrinted]).write(to: file)
             return file
@@ -1322,7 +1322,7 @@ final class ReconcileModel: ObservableObject {
         }
     }
 
-    /// SIGTERM: macsync stops the running action, removes its partial copy
+    /// SIGTERM: alpinesync stops the running action, removes its partial copy
     /// and reports the rest as `cancelled`.
     func cancelRun() {
         guard applying, run?.cancelling == false else { return }
@@ -1379,10 +1379,10 @@ final class ReconcileModel: ObservableObject {
         var r = report
         let cancelling = run?.cancelling == true
         if var run {
-            // Without an outcome line (older macsync stopped by SIGTERM, crash).
+            // Without an outcome line (older alpinesync stopped by SIGTERM, crash).
             for i in run.states.indices where !run.states[i].finished {
                 let state: RunState = cancelling ? .cancelled : .failed
-                let error = cancelling ? nil : (err.isEmpty ? "keine Rückmeldung von macsync" : err)
+                let error = cancelling ? nil : (err.isEmpty ? "keine Rückmeldung von alpinesync" : err)
                 run.finish(i, state, error: error)
                 if !r.results.isEmpty || cancelling {
                     r.results.append(ApplyResult(id: i, path: run.paths[i], to: run.tos[i], op: run.ops[i],
@@ -1408,7 +1408,7 @@ final class ReconcileModel: ObservableObject {
         let count = { (result: String) in r.results.filter { $0.result == result }.count }
         (r.done, r.skipped, r.failed, r.cancelled) = (count("done"), count("skipped"), count("failed"), count("cancelled"))
         if r.results.isEmpty && status != 0 && !cancelling {
-            r.error = status == 2 ? "Diese macsync-Version kann Pläne noch nicht ausführen (--apply fehlt)." : err
+            r.error = status == 2 ? "Diese alpinesync-Version kann Pläne noch nicht ausführen (--apply fehlt)." : err
         }
         self.report = r
         onReport?(r)
@@ -1463,16 +1463,16 @@ final class ReconcileWindow: NSObject, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let host = NSHostingController(rootView: ReconcileView(model: m))
+        let host = NSHostingController(rootView: ReconcileView(model: m).tint(Brand.accent))
         host.sizingOptions = [.minSize] // keep the window size below, not the minimum
         let w = NSWindow(contentViewController: host)
-        w.title = Paths.windowTitle("MacSync – Ordnerabgleich")
+        w.title = Paths.windowTitle("Alpine Sync – Ordnerabgleich")
         w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         w.setContentSize(NSSize(width: 1180, height: 720))
         w.isReleasedWhenClosed = false
         w.delegate = self
-        let snapshot = ProcessInfo.processInfo.environment["MACSYNC_SNAPSHOT"]
-        if snapshot == nil { w.setFrameAutosaveName("MacSyncReconcile") }
+        let snapshot = Env.value("SNAPSHOT")
+        if snapshot == nil { w.setFrameAutosaveName("AlpineSyncReconcile") }
         w.center()
         model = m
         window = w
@@ -1482,8 +1482,8 @@ final class ReconcileWindow: NSObject, NSWindowDelegate {
         // of the start screen when not both folders are given.
         if let snapshot {
             let env = ProcessInfo.processInfo.environment
-            // MACSYNC_RECONCILE_DELAY="4,9": one shot per delay (name-4.png, name-9.png).
-            let delays = (env["MACSYNC_RECONCILE_DELAY"] ?? "").split(separator: ",").compactMap { Double($0) }
+            // ALPINESYNC_RECONCILE_DELAY="4,9": one shot per delay (name-4.png, name-9.png).
+            let delays = (env["ALPINESYNC_RECONCILE_DELAY"] ?? "").split(separator: ",").compactMap { Double($0) }
             let take = { [weak w] in
                 for d in delays.isEmpty ? [1.5] : delays {
                     DispatchQueue.main.asyncAfter(deadline: .now() + d) {
@@ -1502,13 +1502,13 @@ final class ReconcileWindow: NSObject, NSWindowDelegate {
             }
             if m.comparing {
                 m.onLoaded = { [weak m] in
-                    if env["MACSYNC_RECONCILE_FILTER"] == "all" { m?.mode = .all }
-                    if env["MACSYNC_RECONCILE_SUGGEST"] != nil { m?.suggest() }
+                    if env["ALPINESYNC_RECONCILE_FILTER"] == "all" { m?.mode = .all }
+                    if env["ALPINESYNC_RECONCILE_SUGGEST"] != nil { m?.suggest() }
                     // Select once the table shows the new rows.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        if let p = env["MACSYNC_RECONCILE_SELECT"] { m?.select(path: p) }
+                        if let p = env["ALPINESYNC_RECONCILE_SELECT"] { m?.select(path: p) }
                         // Checkboxes: "copy:PATH,move:PATH,all:copy" (comma separated).
-                        for c in (env["MACSYNC_RECONCILE_CHECK"] ?? "").split(separator: ",") {
+                        for c in (env["ALPINESYNC_RECONCILE_CHECK"] ?? "").split(separator: ",") {
                             let parts = c.split(separator: ":", maxSplits: 1).map(String.init)
                             guard let m, parts.count == 2 else { continue }
                             if parts[0] == "all" {
@@ -1518,24 +1518,24 @@ final class ReconcileWindow: NSObject, NSWindowDelegate {
                             }
                         }
                         // Paths (comma separated) planned for „In ALT löschen“.
-                        for p in (env["MACSYNC_RECONCILE_TRASHPLAN"] ?? "").split(separator: ",") {
+                        for p in (env["ALPINESYNC_RECONCILE_TRASHPLAN"] ?? "").split(separator: ",") {
                             if let m, let n = m.nodes.first(where: { $0.path == p }) { m.setPlan(.trashOld, [n]) }
                         }
                         // After the run: delete every offered copy in ALT, without asking.
-                        if env["MACSYNC_RECONCILE_TRASH"] != nil {
+                        if env["ALPINESYNC_RECONCILE_TRASH"] != nil {
                             m?.onReport = { [weak m] r in
                                 m?.onReport = nil
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { m?.trashOld(r.offers, confirmed: true) }
                             }
                         }
                         // confirm | plan | execute (without asking), optionally cancelled after n s.
-                        switch env["MACSYNC_RECONCILE_SHOW"] {
+                        switch env["ALPINESYNC_RECONCILE_SHOW"] {
                         case "confirm": m?.execute()
                         case "plan": m?.showingPlan = true
                         case "execute": m?.start()
                         default: break
                         }
-                        if let s = env["MACSYNC_RECONCILE_CANCEL"].flatMap(Double.init) {
+                        if let s = env["ALPINESYNC_RECONCILE_CANCEL"].flatMap(Double.init) {
                             DispatchQueue.main.asyncAfter(deadline: .now() + s) { m?.cancelRun() }
                         }
                         take()

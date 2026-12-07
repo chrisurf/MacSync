@@ -52,7 +52,7 @@ private struct ReconcileError: View {
                             Text(n == 1 ? "1 Pfad war nicht lesbar – dort ist keine Aussage möglich (❌)."
                                  : "\(n) Pfade waren nicht lesbar – dort ist keine Aussage möglich (❌).")
                         }
-                        Text("Für Ordner wie Google Drive, iCloud oder Dokumente braucht MacSync den Festplattenvollzugriff.")
+                        Text("Für Ordner wie Google Drive, iCloud oder Dokumente braucht Alpine Sync den Festplattenvollzugriff.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -142,7 +142,7 @@ private struct FolderPane: View {
             }
             Image(systemName: path == nil ? "folder.badge.plus" : "folder.fill")
                 .font(.system(size: 38))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Brand.accent)
             if let path {
                 Text(URL(fileURLWithPath: path).lastPathComponent).fontWeight(.medium).lineLimit(1)
                 Text(Paths.display(path)).font(.caption).foregroundStyle(.secondary)
@@ -155,9 +155,9 @@ private struct FolderPane: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: 210)
-        .background(RoundedRectangle(cornerRadius: 12).fill(hovering ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(hovering ? Brand.accent.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(hovering ? Color.accentColor : Color(nsColor: .separatorColor), style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: [6, 4])))
+            .strokeBorder(hovering ? Brand.accent : Color(nsColor: .separatorColor), style: StrokeStyle(lineWidth: hovering ? 2 : 1, dash: [6, 4])))
         .dropDestination(for: URL.self) { urls, _ in
             guard let u = urls.first, (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
             path = u.path
@@ -349,8 +349,8 @@ private struct ReconcileResult: View {
                 .monospacedDigit()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Capsule().fill(on ? Color.accentColor.opacity(0.25) : Color(nsColor: .quaternaryLabelColor).opacity(0.5)))
-                .overlay(Capsule().stroke(on ? Color.accentColor : .clear))
+                .background(Capsule().fill(on ? Brand.accent.opacity(0.25) : Color(nsColor: .quaternaryLabelColor).opacity(0.5)))
+                .overlay(Capsule().stroke(on ? Brand.accent : .clear))
         }
         .buttonStyle(.plain)
         .help(s.title + (on ? " – Filter aufheben" : " – nur diese zeigen"))
@@ -375,10 +375,10 @@ private struct ReconcileResult: View {
 
     private var planBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "list.bullet.clipboard").foregroundStyle(model.plan.isEmpty ? Color.secondary : Color.accentColor)
+            Image(systemName: "list.bullet.clipboard").foregroundStyle(model.plan.isEmpty ? Color.secondary : Brand.accent)
             Text(model.planSummary).foregroundStyle(model.plan.isEmpty ? .secondary : .primary)
             if !model.complete {
-                Text("· gleiche Dateien nicht aufgelistet (ältere macsync-Version)").font(.caption).foregroundStyle(.secondary)
+                Text("· gleiche Dateien nicht aufgelistet (ältere alpinesync-Version)").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button("Plan anzeigen …") { model.showingPlan.toggle() }
@@ -527,7 +527,7 @@ private struct NameCell: View {
             }
             if present {
                 Image(systemName: node.isDir ? "folder.fill" : "doc")
-                    .foregroundStyle(node.isDir ? Color.accentColor : .secondary)
+                    .foregroundStyle(node.isDir ? Brand.accent : .secondary)
                     .frame(width: 16)
                 Text(old ? node.name : node.nameNew)
                     .lineLimit(1)
@@ -553,7 +553,7 @@ private struct NameCell: View {
             }) {
                 // Same place: the name is enough; elsewhere the whole target.
                 Text("→ " + (to == node.path ? node.name : to))
-                    .foregroundStyle(Color.accentColor).lineLimit(1).truncationMode(.head)
+                    .foregroundStyle(Brand.accent).lineLimit(1).truncationMode(.head)
             } else if let m = node.movedTo {
                 Text("→ \(m)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     .help("Verschoben nach \(m)")
@@ -579,7 +579,7 @@ private struct StateCell: View {
                 // Copy, move and replace show as checkboxes.
                 OpBadge(op: p.op)
             } else if model.covered(node) {
-                Text("mit Ordner").font(.caption).foregroundStyle(Color.accentColor)
+                Text("mit Ordner").font(.caption).foregroundStyle(Brand.accent)
             } else if node.isDir && node.open > 0 && node.folderState != .onlyOld {
                 Text("\(node.open) offen").font(.caption).foregroundStyle(.secondary)
             }
@@ -616,7 +616,7 @@ private struct RunBadge: View {
                 }
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(Brand.accent)
         case .done:
             Text("✓ " + op.done).font(.caption.weight(.medium)).foregroundStyle(.green)
                 .help(op == .trashOld ? "Prüfsumme identisch – ALT liegt im Papierkorb" : "")
@@ -704,7 +704,7 @@ private struct ReconcileDetail: View {
                             Text("ALT: +\(r) / −\(a) Zeilen gegenüber NEU").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         }
                         if let p = model.plan[n.id] {
-                            Text("Plan: \(p.op.short)").font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
+                            Text("Plan: \(p.op.short)").font(.caption.weight(.medium)).foregroundStyle(Brand.accent)
                         }
                     }
                     .frame(width: 170)
@@ -821,7 +821,7 @@ private struct OpBadge: View {
     let op: PlanOp
 
     var body: some View {
-        let color = op == .trashOld ? Color.red : Color.accentColor
+        let color = op == .trashOld ? Color.red : Brand.accent
         Text(op.short)
             .font(.caption.weight(.medium))
             .foregroundStyle(color)
@@ -841,7 +841,7 @@ private struct PlanLine: View {
         HStack(spacing: 8) {
             OpBadge(op: row.item.op).frame(width: 84, alignment: .leading)
             Image(systemName: row.item.dir ? "folder.fill" : "doc")
-                .foregroundStyle(row.item.dir ? Color.accentColor : .secondary)
+                .foregroundStyle(row.item.dir ? Brand.accent : .secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.path).lineLimit(1).truncationMode(.middle)

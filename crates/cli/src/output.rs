@@ -15,7 +15,7 @@ fn s(v: &Value) -> String {
 
 pub fn status(v: &Value) {
     println!(
-        "MacSync · {} ({}) · {} · root {}{}",
+        "Alpine Sync · {} ({}) · {} · root {}{}",
         s(&v["name"]),
         s(&v["device"]),
         s(&v["mode"]),
@@ -143,8 +143,8 @@ pub fn conflicts(rows: &[ConflictRow]) {
         }
         println!("       stored: {}", c.stored);
     }
-    println!("\nresolve with: macsync resolve <id>... --keep local|remote|both");
-    println!("          or: macsync resolve --all [--unit <unit>] --keep local|remote");
+    println!("\nresolve with: alpinesync resolve <id>... --keep local|remote|both");
+    println!("          or: alpinesync resolve --all [--unit <unit>] --keep local|remote");
 }
 
 pub fn journal(rows: &[LogRow]) {
@@ -201,7 +201,7 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// `macsync browse`: one line per item.
+/// `alpinesync browse`: one line per item.
 pub fn browse(v: &Value) {
     let peer = v["peer"].as_str().unwrap_or("peer");
     if v["online"] != Value::Bool(true) {
@@ -225,7 +225,7 @@ pub fn browse(v: &Value) {
     }
 }
 
-/// `macsync dupes`: folder pairs, then same-named files.
+/// `alpinesync dupes`: folder pairs, then same-named files.
 pub fn dupes(r: &macsync_dupes::Report, all: bool) {
     use macsync_dupes::{GroupKind, Verdict};
     let t = macsync_fs::time::local;
@@ -384,7 +384,7 @@ pub fn dupes(r: &macsync_dupes::Report, all: bool) {
     println!("Nothing was changed. Check before deleting – and prefer the Trash.");
 }
 
-/// `macsync dupes ALT NEU`: what of the older copy can go.
+/// `alpinesync dupes ALT NEU`: what of the older copy can go.
 pub fn compare(c: &macsync_dupes::Comparison, verbose: u8, all: bool) {
     use macsync_dupes::{FolderStatus as S, OrderStatus};
     let t = macsync_fs::time::local;
@@ -673,7 +673,7 @@ fn bytes(n: u64) -> String {
     }
 }
 
-/// `macsync diag`: one time line for both Macs, the peer's events shifted by
+/// `alpinesync diag`: one time line for both Macs, the peer's events shifted by
 /// its clock offset. Then a summary per Mac (slowest steps, refusals).
 pub fn diag(v: &Value) -> String {
     use std::fmt::Write as _;

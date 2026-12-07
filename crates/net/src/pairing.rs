@@ -24,6 +24,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::client::HelloInfo;
 use crate::identity::Identity;
 
+// Domain separation from the MacSync era, kept on purpose when the product
+// became Alpine Sync: a new string would change derived values (ADR-0013).
 const CONTEXT: &[u8] = b"macsync-pair-v2";
 const MAX_ATTEMPTS: u32 = 10;
 const MAX_PER_ADDRESS: u32 = 3;

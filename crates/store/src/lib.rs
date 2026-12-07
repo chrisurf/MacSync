@@ -219,18 +219,27 @@ fn row_to_stored(r: &Row) -> rusqlite::Result<Stored> {
 }
 
 /// File name of the database inside the state directory.
-pub const DB_FILE: &str = "macsync.db";
-/// Name up to 0.2.x (RepoSync), renamed on first use.
-const LEGACY_DB_FILE: &str = "reposync.db";
+pub const DB_FILE: &str = "alpinesync.db";
+/// Earlier names – MacSync (0.3–0.5 beta), RepoSync (≤ 0.2.x) – renamed on
+/// first use.
+const LEGACY_DB_FILES: &[&str] = &["macsync.db", "reposync.db"];
 
-/// Path of the database in `state_dir`; takes over a database from the
-/// RepoSync era (`reposync.db` incl. WAL files) if there is no new one yet.
+/// Path of the database in `state_dir`; takes over a database under an
+/// earlier name (incl. its WAL files) if there is no new one yet. Never
+/// overwrites: with both present, the current one wins and the old stays.
 pub fn db_path(state_dir: &Path) -> Result<PathBuf> {
     let db = state_dir.join(DB_FILE);
-    let legacy = state_dir.join(LEGACY_DB_FILE);
-    if !db.exists() && legacy.exists() {
-        for suffix in ["", "-wal", "-shm"] {
-            let from = state_dir.join(format!("{LEGACY_DB_FILE}{suffix}"));
+    for legacy_name in LEGACY_DB_FILES {
+        if db.exists() {
+            break;
+        }
+        if !state_dir.join(legacy_name).exists() {
+            continue;
+        }
+        // Side files first, the database last: an interruption leaves the
+        // old name in place and the next start finishes the move.
+        for suffix in ["-wal", "-shm", ""] {
+            let from = state_dir.join(format!("{legacy_name}{suffix}"));
             if from.exists() {
                 std::fs::rename(&from, state_dir.join(format!("{DB_FILE}{suffix}")))
                     .with_context(|| format!("rename {}", from.display()))?;
@@ -557,6 +566,29 @@ impl Store {
     pub fn forget_trashed(&self, path: &str) -> Result<()> {
         self.conn.execute("DELETE FROM trashed WHERE path = ?1", [path])?;
         Ok(())
+    }
+
+    /// Stored absolute paths below `old` (conflict copies, trashed files) now
+    /// lie below `new` – after the state or private directory was renamed.
+    /// Returns the rows changed.
+    pub fn rebase_paths(&self, old: &str, new: &str) -> Result<usize> {
+        let (old, new) = (old.trim_end_matches('/'), new.trim_end_matches('/'));
+        if old == new {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        for (table, col) in [("conflicts", "stored"), ("trashed", "path")] {
+            n += tx.execute(
+                &format!(
+                    "UPDATE OR REPLACE {table} SET {col} = ?2 || substr({col}, length(?1) + 1) \
+                     WHERE {col} = ?1 OR substr({col}, 1, length(?1) + 1) = ?1 || '/'"
+                ),
+                [old, new],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Forget the trash rows of everything below `dir` (removed from the trash).

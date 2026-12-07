@@ -39,7 +39,7 @@ fn repository_is_mirrored_with_uncommitted_work_and_no_history_changes() {
     assert_eq!(git(&a, &["log", "--format=%H %s"]), git(&b, &["log", "--format=%H %s"]));
     assert_eq!(read(&b, "build/out.bin"), "ignored artefact");
     assert_eq!(git(&b, &["diff", "--cached", "--name-only"]).trim(), "staged.txt");
-    // H2: MacSync never creates commits, refs, branches, stashes.
+    // H2: Alpine Sync never creates commits, refs, branches, stashes.
     assert_eq!(refs(&a), refs_before);
     assert_eq!(refs(&b), refs_before);
     p.assert_identical();
@@ -378,7 +378,7 @@ fn old_git_state_conflict_is_settled_by_the_fast_forward() {
 }
 
 /// A second sync tool delivered the committed file to the other Mac before
-/// MacSync, and an editor staged it there: same content, one fast-forward.
+/// Alpine Sync, and an editor staged it there: same content, one fast-forward.
 #[test]
 fn commit_whose_files_arrived_and_were_staged_elsewhere_is_a_fast_forward() {
     require_git!();

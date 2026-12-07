@@ -1,4 +1,4 @@
-//! The MacSync trash (`<root>/.macsync/trash/<tx>/`): previous versions of
+//! The Alpine Sync trash (`<root>/.alpinesync/trash/<tx>/`): previous versions of
 //! files that a pull replaced or deleted, one folder per transaction.
 //!
 //! It is bounded twice, whichever limit is reached first: by age

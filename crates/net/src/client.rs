@@ -108,7 +108,7 @@ impl NetPeer {
         }
         let tcp = TcpStream::connect_timeout(&self.addr, Duration::from_secs(5)).map_err(|e| {
             let hint = if e.raw_os_error() == Some(EHOSTUNREACH) {
-                " – on macOS this usually means the Local Network privacy check blocked MacSync: \
+                " – on macOS this usually means the Local Network privacy check blocked Alpine Sync: \
                  run the daemon from Terminal.app (see docs/getting-started-mac.md) or allow it under \
                  System Settings → Privacy & Security → Local Network"
             } else {
@@ -119,7 +119,7 @@ impl NetPeer {
         let mut s = SecureStream::connect(tcp, &self.identity, &self.expected, self.timeout).with_context(|| {
             format!(
                 "peer at {} did not complete the handshake: another device, not paired with this Mac, \
-                 or an older MacSync (update both Macs to the same version)",
+                 or a Mac still on MacSync or an older Alpine Sync (update both Macs to the same version)",
                 self.addr
             )
         })?;

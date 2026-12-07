@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# End-to-end test: two MacSync daemons on loopback, paired with a code,
+# End-to-end test: two Alpine Sync daemons on loopback, paired with a code,
 # continuous sync of Git repositories and ordinary folders, Git torture
 # sequence, latency measurement, conflict detection.
 #
-# Usage: tests/e2e/two_daemons.sh [path/to/macsync]   (default: target/release/macsync)
+# Usage: tests/e2e/two_daemons.sh [path/to/alpinesync]   (default: target/release/alpinesync)
 # Writes a machine-readable summary to $OUT (default: target/e2e-summary.json).
 set -euo pipefail
 
-BIN="${1:-target/release/macsync}"
+BIN="${1:-target/release/alpinesync}"
 BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
 OUT="${OUT:-target/e2e-summary.json}"
 WORK="$(mktemp -d)"
@@ -49,7 +49,7 @@ roots_equal() {
 }
 
 # Portable tree comparison (content, mode, symlink targets; .git/index is
-# compared semantically by MacSync, so it is skipped here).
+# compared semantically by Alpine Sync, so it is skipped here).
 trees_equal() {
   python3 - "$A" "$B" <<'PY'
 import os, stat, sys
@@ -57,13 +57,13 @@ def snap(root):
     out = {}
     for d, dirs, files in os.walk(root):
         rel_d = os.path.relpath(d, root)
-        if rel_d.split(os.sep)[0] == ".macsync":
+        if rel_d.split(os.sep)[0] == ".alpinesync":
             dirs[:] = []
             continue
         for n in dirs + files:
             p = os.path.join(d, n)
             rel = os.path.normpath(os.path.join(rel_d, n))
-            if rel.startswith(".macsync") or n.endswith(".lock") or rel.endswith(os.path.join(".git", "index")):
+            if rel.startswith(".alpinesync") or n.endswith(".lock") or rel.endswith(os.path.join(".git", "index")):
                 continue
             st = os.lstat(p)
             if stat.S_ISLNK(st.st_mode):
@@ -107,7 +107,7 @@ wait_until 10 grep -q "pairing code" "$WORK/pair.out" || fail "no pairing code"
 CODE=$(sed -n 's/^pairing code: \([0-9]*\) \([0-9]*\)$/\1\2/p' "$WORK/pair.out")
 # A wrong code is rejected first.
 if echo 000000 | ra pair connect "127.0.0.1:$((PORT_B + 1))" >/dev/null 2>&1 && [ "$CODE" != 000000 ]; then fail "wrong code accepted"; fi
-MACSYNC_PAIR_CODE="$CODE" ra pair connect "127.0.0.1:$((PORT_B + 1))" > "$WORK/pair-a.out"
+ALPINESYNC_PAIR_CODE="$CODE" ra pair connect "127.0.0.1:$((PORT_B + 1))" > "$WORK/pair-a.out"
 wait $PAIR_PID || fail "pair listen failed"
 grep -q "paired with Mac B" "$WORK/pair-a.out" || fail "A not paired"
 grep -q "paired with Mac A" "$WORK/pair.out" || fail "B not paired"
@@ -125,14 +125,14 @@ echo "node_modules/" > "$A/web/.gitignore"
 
 if [ "${E2E_DISCOVERY:-0}" = 1 ]; then
   # Forget the address seen at pairing: only Bonjour can find the peer now.
-  for c in a b; do sqlite3 "$WORK/$c-state/macsync.db" "UPDATE peers SET addr = ''"; done
+  for c in a b; do sqlite3 "$WORK/$c-state/alpinesync.db" "UPDATE peers SET addr = ''"; done
 fi
 
 log "starting daemons"
 # Start the binary directly (not via a shell function) so that $! is the
 # daemon itself and cleanup terminates it.
-MACSYNC_LOG=info "$BIN" --config "$WORK/a.toml" daemon > "$WORK/a.log" 2>&1 & PIDS+=($!)
-MACSYNC_LOG=info "$BIN" --config "$WORK/b.toml" daemon > "$WORK/b.log" 2>&1 & PIDS+=($!)
+ALPINESYNC_LOG=info "$BIN" --config "$WORK/a.toml" daemon > "$WORK/a.log" 2>&1 & PIDS+=($!)
+ALPINESYNC_LOG=info "$BIN" --config "$WORK/b.toml" daemon > "$WORK/b.log" 2>&1 & PIDS+=($!)
 
 T0=$(now_ms)
 wait_until 120 converged || fail "initial sync did not converge"
@@ -171,7 +171,7 @@ wait_until 60 converged || fail "torture did not converge"
 ( cd "$B/web" && git fsck --full --no-dangling ) >/dev/null || fail "fsck after torture"
 [ "$(cd "$A/web" && git rev-parse HEAD)" = "$(cd "$B/web" && git rev-parse HEAD)" ] || fail "HEAD differs"
 [ "$(cd "$A/web" && git status --porcelain)" = "$(cd "$B/web" && git status --porcelain)" ] || fail "status differs"
-# MacSync must never create stashes/refs of its own: B mirrors A exactly.
+# Alpine Sync must never create stashes/refs of its own: B mirrors A exactly.
 SA=$(cd "$A/web" && git stash list; git for-each-ref); SB=$(cd "$B/web" && git stash list; git for-each-ref)
 [ "$SA" = "$SB" ] || { echo "A: $SA"; echo "B: $SB"; fail "refs/stashes differ"; }
 log "torture converged; fsck ok; HEAD $(cd "$B/web" && git rev-parse --short HEAD)"

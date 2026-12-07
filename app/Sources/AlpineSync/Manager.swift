@@ -52,7 +52,7 @@ struct DiskEntry: Hashable, Sendable {
 enum Disk {
     /// Never shown – the same names the scanner skips (crates/fs/src/exclude.rs).
     static let hidden: Set<String> = [
-        ".macsync", ".DS_Store", "Icon\r", ".Spotlight-V100", ".Trashes", ".fseventsd",
+        ".alpinesync", ".macsync", ".DS_Store", "Icon\r", ".Spotlight-V100", ".Trashes", ".fseventsd",
         ".TemporaryItems", ".DocumentRevisions-V100",
     ]
 
@@ -267,7 +267,7 @@ final class ManagerModel: ObservableObject {
         exists = entries != nil
         listed = true
         rebuild()
-        if !reportedOpen, ProcessInfo.processInfo.environment["MACSYNC_SNAPSHOT"] != nil {
+        if !reportedOpen, Env.value("SNAPSHOT") != nil {
             reportedOpen = true
             let ms = Int(Date().timeIntervalSince(openedAt) * 1000)
             FileHandle.standardError.write(Data("manager: list visible after \(ms) ms (\(rows.count) rows)\n".utf8))
@@ -414,18 +414,18 @@ final class ManagerModel: ObservableObject {
 
     /// `here`: this Mac's state of the rows replaces the other Mac's;
     /// otherwise the other Mac's state replaces this one. Asks first; the
-    /// replaced versions stay in the MacSync trash of the Mac that changes.
+    /// replaced versions stay in the Alpine Sync trash of the Mac that changes.
     func overwrite(_ rows: [ManagerRow], here: Bool) {
         guard !rows.isEmpty else { return }
         let names = rows.count == 1 ? "„\(rows[0].name)“" : "\(rows.count) Einträge"
         let alert = NSAlert()
         if here {
             alert.messageText = "\(names) auf \(peerName) überschreiben?"
-            alert.informativeText = "Der Stand dieses Macs gilt: Abweichende Dateien auf \(peerName) werden ersetzt, Dateien, die es nur dort gibt, entfernt. Die bisherigen Fassungen bleiben bis zu \(Paths.trashKeepText) im MacSync-Papierkorb auf \(peerName). Offene Konflikte darin werden zugunsten dieses Macs gelöst."
+            alert.informativeText = "Der Stand dieses Macs gilt: Abweichende Dateien auf \(peerName) werden ersetzt, Dateien, die es nur dort gibt, entfernt. Die bisherigen Fassungen bleiben bis zu \(Paths.trashKeepText) im Alpine-Sync-Papierkorb auf \(peerName). Offene Konflikte darin werden zugunsten dieses Macs gelöst."
             alert.addButton(withTitle: "Auf \(peerName) überschreiben")
         } else {
             alert.messageText = "\(names) von \(peerName) übernehmen?"
-            alert.informativeText = "Der Stand von \(peerName) gilt: Abweichende Dateien auf diesem Mac werden ersetzt, Dateien, die es nur hier gibt, entfernt. Die bisherigen Fassungen bleiben bis zu \(Paths.trashKeepText) im MacSync-Papierkorb auf diesem Mac. Offene Konflikte darin werden zugunsten von \(peerName) gelöst."
+            alert.informativeText = "Der Stand von \(peerName) gilt: Abweichende Dateien auf diesem Mac werden ersetzt, Dateien, die es nur hier gibt, entfernt. Die bisherigen Fassungen bleiben bis zu \(Paths.trashKeepText) im Alpine-Sync-Papierkorb auf diesem Mac. Offene Konflikte darin werden zugunsten von \(peerName) gelöst."
             alert.addButton(withTitle: "Von \(peerName) übernehmen")
         }
         alert.addButton(withTitle: "Abbrechen")
@@ -467,7 +467,7 @@ final class ManagerModel: ObservableObject {
         alert.messageText = targets.count == 1
             ? "„\(targets[0].name)“ in den Papierkorb legen?"
             : "\(targets.count) Objekte in den Papierkorb legen?"
-        alert.informativeText = "Sie werden auch auf \(peerName) gelöscht. Dort landen sie im MacSync-Papierkorb (bis zu \(Paths.trashKeepText) wiederherstellbar)."
+        alert.informativeText = "Sie werden auch auf \(peerName) gelöscht. Dort landen sie im Alpine-Sync-Papierkorb (bis zu \(Paths.trashKeepText) wiederherstellbar)."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "In den Papierkorb")
         alert.addButton(withTitle: "Abbrechen")
@@ -589,7 +589,7 @@ private struct TreeRow: View {
     private var label: some View {
         HStack(spacing: 6) {
             Image(systemName: node.id.isEmpty ? "externaldrive.fill" : (node.isUnit ? "folder.fill" : "folder"))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Brand.accent)
             Text(node.title).lineLimit(1)
             Spacer(minLength: 4)
             if node.paused {
@@ -606,7 +606,7 @@ private struct TreeRow: View {
         case "conflict": return .red
         case "delete-on-peer", "delete-here": return .orange
         case "unknown": return .gray
-        default: return .blue
+        default: return Brand.accent
         }
     }
 }
@@ -730,7 +730,7 @@ struct ManagerView: View {
         } else if app.status?.network?.hidden == true {
             // Hidden in an unknown network: the peer can't reach this Mac,
             // so say why and offer the fix right here.
-            HintBar(text: "Unbekanntes Netz – MacSync ist hier unsichtbar, die Macs finden sich nicht. Vertraust du diesem Netz?",
+            HintBar(text: "Unbekanntes Netz – Alpine Sync ist hier unsichtbar, die Macs finden sich nicht. Vertraust du diesem Netz?",
                     symbol: "lock.shield", color: .orange,
                     action: ("Diesem Netz vertrauen", {
                         app.trustNetwork()
@@ -755,7 +755,7 @@ struct ManagerView: View {
         Table(model.shown, selection: $model.selection) {
             TableColumn("Name") { row in
                 HStack(spacing: 6) {
-                    Image(systemName: icon(row)).foregroundStyle(row.isDir ? Color.accentColor : .secondary)
+                    Image(systemName: icon(row)).foregroundStyle(row.isDir ? Brand.accent : .secondary)
                     Text(row.name).lineLimit(1)
                 }
                 .opacity(row.onDisk ? 1 : 0.5)
@@ -873,9 +873,9 @@ struct ManagerView: View {
         if !rows.isEmpty {
             Divider()
             Button("Diesen Stand auf \(model.peerName) übertragen …") { model.overwrite(rows, here: true) }
-                .help("Dieser Mac gilt: \(model.peerName) übernimmt genau diesen Stand (bisherige Fassungen dort in den MacSync-Papierkorb)")
+                .help("Dieser Mac gilt: \(model.peerName) übernimmt genau diesen Stand (bisherige Fassungen dort in den Alpine-Sync-Papierkorb)")
             Button("Stand von \(model.peerName) übernehmen …") { model.overwrite(rows, here: false) }
-                .help("\(model.peerName) gilt: dieser Mac übernimmt genau dessen Stand (bisherige Fassungen hier in den MacSync-Papierkorb)")
+                .help("\(model.peerName) gilt: dieser Mac übernimmt genau dessen Stand (bisherige Fassungen hier in den Alpine-Sync-Papierkorb)")
             Divider()
         }
         if !rows.isEmpty {
@@ -1000,9 +1000,9 @@ private struct PresenceCell: View {
         switch presence {
         case "present":
             Label(newer ? "neuer" : "vorhanden", systemImage: newer ? "circle.fill" : "checkmark")
-                .foregroundStyle(newer ? Color.blue : Color.green)
+                .foregroundStyle(newer ? Brand.accent : Color.green)
         case "deleted":
-            Label("gelöscht", systemImage: "trash").foregroundStyle(newer ? Color.blue : Color.secondary)
+            Label("gelöscht", systemImage: "trash").foregroundStyle(newer ? Brand.accent : Color.secondary)
         case "missing":
             Label("fehlt", systemImage: "minus").foregroundStyle(.secondary)
         default:
@@ -1021,7 +1021,7 @@ private struct StateCell: View {
         if let d = describe() {
             HStack(spacing: 6) {
                 if first {
-                    Image(systemName: "arrow.up.to.line.circle.fill").foregroundStyle(.blue)
+                    Image(systemName: "arrow.up.to.line.circle.fill").foregroundStyle(Brand.accent)
                         .help("Vorgezogen: wird als Nächstes synchronisiert")
                 }
                 Label(d.text, systemImage: d.symbol).foregroundStyle(d.color).lineLimit(1)
@@ -1044,7 +1044,7 @@ private struct StateCell: View {
     private func gitNoticeText(_ n: SyncItem.GitNotice) -> String {
         let when = Date(timeIntervalSince1970: Double(n.atMs) / 1000).formatted(date: .abbreviated, time: .shortened)
         let what = n.path == ".git/config" ? "die Git-Konfiguration (.git/config)" : "den Git-Hook \(n.path)"
-        return "\(peer) hat \(what) dieses Repositorys geändert (\(when)). MacSync führt daraus nichts aus; Git selbst schon – prüfe die Änderung, wenn du sie nicht erwartet hast."
+        return "\(peer) hat \(what) dieses Repositorys geändert (\(when)). Alpine Sync führt daraus nichts aus; Git selbst schon – prüfe die Änderung, wenn du sie nicht erwartet hast."
     }
 
     /// Spelled out with the name of the other Mac (tooltip).
@@ -1079,12 +1079,12 @@ private struct StateCell: View {
         }
         switch i.state {
         case "synced": return ("Synchron", "checkmark.circle.fill", .green)
-        case "to-peer": return ("Wird gesendet", "arrow.right.circle.fill", .blue)
-        case "from-peer" where !row.onDisk: return ("Nur auf \(peer)", "arrow.left.circle.fill", .blue)
-        case "from-peer": return ("Wird geholt", "arrow.left.circle.fill", .blue)
+        case "to-peer": return ("Wird gesendet", "arrow.right.circle.fill", Brand.accent)
+        case "from-peer" where !row.onDisk: return ("Nur auf \(peer)", "arrow.left.circle.fill", Brand.accent)
+        case "from-peer": return ("Wird geholt", "arrow.left.circle.fill", Brand.accent)
         case "delete-on-peer": return ("Wird dort gelöscht", "trash.circle.fill", .orange)
         case "delete-here": return ("Wird hier gelöscht", "trash.circle.fill", .orange)
-        case "differs": return ("Änderungen", "arrow.triangle.2.circlepath.circle.fill", .blue)
+        case "differs": return ("Änderungen", "arrow.triangle.2.circlepath.circle.fill", Brand.accent)
         case "old-commit": return ("Alter Stand ausgecheckt", "clock.arrow.circlepath", .orange)
         default: return ("Unbekannt", "questionmark.circle", .secondary)
         }
@@ -1106,14 +1106,14 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
             return
         }
         let m = ManagerModel()
-        let w = NSWindow(contentViewController: NSHostingController(rootView: ManagerView(model: m)))
-        w.title = Paths.windowTitle("MacSync – Synchronisations-Manager")
+        let w = NSWindow(contentViewController: NSHostingController(rootView: ManagerView(model: m).tint(Brand.accent)))
+        w.title = Paths.windowTitle("Alpine Sync – Synchronisations-Manager")
         w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         w.setContentSize(NSSize(width: 1100, height: 600))
         w.isReleasedWhenClosed = false
         w.delegate = self
-        if ProcessInfo.processInfo.environment["MACSYNC_SNAPSHOT"] == nil {
-            w.setFrameAutosaveName("MacSyncManager")
+        if Env.value("SNAPSHOT") == nil {
+            w.setFrameAutosaveName("AlpineSyncManager")
         }
         w.center()
         model = m
@@ -1121,12 +1121,12 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
         m.start(path: path)
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        // Documentation screenshots: MACSYNC_SNAPSHOT=/path.png renders the
+        // Documentation screenshots: ALPINESYNC_SNAPSHOT=/path.png renders the
         // window content once the listing has loaded (after
-        // MACSYNC_SNAPSHOT_DELAY seconds, default 4).
+        // ALPINESYNC_SNAPSHOT_DELAY seconds, default 4).
         let env = ProcessInfo.processInfo.environment
-        if let path = env["MACSYNC_SNAPSHOT"] {
-            let delay = env["MACSYNC_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 4
+        if let path = env["ALPINESYNC_SNAPSHOT"] {
+            let delay = env["ALPINESYNC_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 4
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak w] in
                 guard let w, let frame = w.contentView?.superview else { return }
                 ManagerWindow.snapshot(frame, to: URL(fileURLWithPath: path))

@@ -1,4 +1,4 @@
-//! The MacSync daemon: configuration, file system watcher, scheduler with
+//! The Alpine Sync daemon: configuration, file system watcher, scheduler with
 //! quiescence detection, anti-entropy, peer management and the IPC socket
 //! used by the CLI (and later the menu bar app).
 

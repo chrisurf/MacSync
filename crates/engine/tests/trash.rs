@@ -1,4 +1,4 @@
-//! The MacSync trash is bounded by age and by size, whichever comes first,
+//! The Alpine Sync trash is bounded by age and by size, whichever comes first,
 //! makes room when a pull does not fit, and can be emptied by hand.
 
 mod common;
@@ -136,4 +136,26 @@ fn emptying_removes_everything() {
     assert!(folders(&e).is_empty());
     assert_eq!(e.trash_usage().bytes, 0);
     assert_eq!(e.empty_trash().unwrap().folders, 0);
+}
+
+/// Up to 0.5 beta the private folder was `.macsync`: it moves to
+/// `.alpinesync` with its trash, and the database follows.
+#[test]
+fn the_private_folder_of_macsync_moves_along() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, state) = (d.path().join("a-root"), d.path().join("a-state"));
+    let old = root.join(".macsync/trash/20261201-120000-aaaa/Music");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("take1.wav"), "old take").unwrap();
+    fs::create_dir_all(&state).unwrap();
+    {
+        let s = macsync_store::Store::open(&state.join("macsync.db")).unwrap();
+        s.record_trashed(&old.join("take1.wav").to_string_lossy(), &macsync_core::Hash::ZERO).unwrap();
+    }
+    let e = engine_with(d.path(), "a", 7, 0);
+    let new = root.join(".alpinesync/trash/20261201-120000-aaaa/Music/take1.wav");
+    assert_eq!(fs::read_to_string(&new).unwrap(), "old take");
+    assert!(!root.join(".macsync").exists());
+    assert!(state.join("alpinesync.db").exists() && !state.join("macsync.db").exists());
+    assert_eq!(e.store().find_trashed(&macsync_core::Hash::ZERO).unwrap(), vec![new.to_string_lossy().into_owned()]);
 }

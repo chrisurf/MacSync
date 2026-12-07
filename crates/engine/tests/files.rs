@@ -66,7 +66,7 @@ fn changes_and_deletions_propagate_both_ways() {
     assert!(!p.rb().join("docs/b.txt").exists());
     assert!(!p.rb().join("docs/sub").exists());
     // Old versions are in the trash, not lost.
-    let trash = p.rb().join(".macsync/trash");
+    let trash = p.rb().join(".alpinesync/trash");
     let n = walkdir_count(&trash, "b.txt");
     assert!(n >= 1, "deleted file kept in trash");
     // A tombstone prevents resurrection: B still had b.txt in its index; after

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Alpine Sync – App-Icon. © Alpine Perspective GmbH.
+       Dieselbe Familie wie Alpine Finder, Alpine Mail und Alpine Voice Server:
+       dunkles Navy-Quadrat mit violettem Schimmer, darauf eine Linienzeichnung
+       im Markenverlauf Grün → Türkis → Violett. Zwei Pfeile im Kreis (der
+       Abgleich zwischen zwei Macs) umschliessen den Berggrat der Familie, der
+       Ring auf dem Gipfel ist ihr Datenpunkt.
+       Quelle für alle Grössen: swift app/Icon/make-icon.swift -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141526"/>
+      <stop offset="1" stop-color="#0a0b14"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="512" cy="480" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7b61ff" stop-opacity="0.38"/>
+      <stop offset="0.6" stop-color="#7b61ff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#7b61ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brand" x1="230" y1="0" x2="794" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#01e676"/>
+      <stop offset="0.5" stop-color="#4de6c8"/>
+      <stop offset="1" stop-color="#aa48ff"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="440" x2="0" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4de6c8" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#4de6c8" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+    <clipPath id="inner"><circle cx="512" cy="512" r="225.0"/></clipPath>
+  </defs>
+
+  <!-- Kachel -->
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#glow)"/>
+  </g>
+
+  <!-- Zwei Pfeile im Kreis: der Abgleich in beide Richtungen -->
+  <g fill="none" stroke="url(#brand)" stroke-width="46" stroke-linecap="round">
+    <path d="M260.1 439.8 A262 262 0 0 1 718.5 350.7"/>
+    <path d="M763.9 584.2 A262 262 0 0 1 305.5 673.3"/>
+  </g>
+  <path d="M763.6 307.8 L766.5 412.2 L665.9 384.1 Z" fill="#aa48ff" stroke="#aa48ff" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M260.4 716.2 L257.5 611.8 L358.1 639.9 Z" fill="#01e676" stroke="#01e676" stroke-width="10" stroke-linejoin="round"/>
+
+  <!-- Berggrat mit zartem Schein, im Kreis -->
+  <g clip-path="url(#inner)">
+    <path d="M330 602 L428 506 L486 562 L580 456 L700 602 V760 H330 Z" fill="url(#fill)"/>
+  </g>
+  <path d="M364 602 L432 534 L486 586 L580 482 L668 602" fill="none" stroke="url(#brand)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Datenpunkt auf dem Gipfel: Ring mit Navy-Kern -->
+  <circle cx="580" cy="482" r="36" fill="url(#brand)"/>
+  <circle cx="580" cy="482" r="17" fill="#10111f"/>
+</svg>

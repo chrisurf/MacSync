@@ -74,7 +74,7 @@ impl Node {
         if !missing.is_empty() && !self.counts.running.swap(true, Ordering::SeqCst) {
             let counts = self.counts.clone();
             let db = macsync_store::db_path(&self.cfg.state_dir())?;
-            std::thread::Builder::new().name("macsync-counts".into()).spawn(move || {
+            std::thread::Builder::new().name("alpinesync-counts".into()).spawn(move || {
                 let mut conn = counts.conn.lock().unwrap_or_else(|e| e.into_inner());
                 if conn.is_none() {
                     *conn = macsync_store::Store::open(&db)
@@ -122,7 +122,7 @@ impl Node {
     }
 
     pub fn connect_peer(&self) -> Result<NetPeer> {
-        let row = self.peer_row()?.context("not paired: run `macsync pair` first")?;
+        let row = self.peer_row()?.context("not paired: run `alpinesync pair` first")?;
         let addr = self.peer_addr(&row)?;
         let peer = NetPeer::new(addr, self.identity.clone(), row.pubkey.clone(), self.hello());
         peer.ping().with_context(|| format!("peer {} at {addr} not reachable", row.name))?;
@@ -417,7 +417,7 @@ impl Daemon {
 
         let (n4, s4) = (node.clone(), shared.clone());
         let scheduler =
-            std::thread::Builder::new().name("macsync-scheduler".into()).spawn(move || scheduler(n4, s4))?;
+            std::thread::Builder::new().name("alpinesync-scheduler".into()).spawn(move || scheduler(n4, s4))?;
 
         Ok(Daemon { node, shared, _watcher: watcher, scheduler: Some(scheduler), socket })
     }
@@ -439,7 +439,7 @@ impl Daemon {
         }
         // Started by the menu bar app: stop when the app is gone (crash,
         // force quit), so no orphaned daemon keeps running.
-        let parent: Option<libc::pid_t> = std::env::var("MACSYNC_PARENT_PID").ok().and_then(|p| p.parse().ok());
+        let parent: Option<libc::pid_t> = macsync_fs::env_string("PARENT_PID").and_then(|p| p.parse().ok());
         while !SIGNALLED.load(Ordering::SeqCst) {
             if parent.is_some_and(|p| unsafe { libc::getppid() } != p) {
                 tracing::info!("parent process ended");
@@ -614,7 +614,7 @@ fn start_watcher(node: &Arc<Node>, shared: &Arc<Shared>) -> Result<notify::Recom
     let (r2, c2) = (root.clone(), canon.clone());
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
         Ok(ev) => {
-            // Reads (including MacSync's own scans and hashing) are not
+            // Reads (including Alpine Sync's own scans and hashing) are not
             // changes; only a close after writing is.
             if let notify::EventKind::Access(a) = ev.kind {
                 if a != notify::event::AccessKind::Close(notify::event::AccessMode::Write) {
@@ -810,7 +810,7 @@ fn scheduler(node: Arc<Node>, shared: Arc<Shared>) {
             last_health = Instant::now();
             health(&shared);
         }
-        // Pairing (`macsync pair`) changes the peer behind our back.
+        // Pairing (`alpinesync pair`) changes the peer behind our back.
         if last_exposure.elapsed() >= Duration::from_secs(2) {
             last_exposure = Instant::now();
             update_exposure(&node, &shared);
@@ -1285,7 +1285,7 @@ mod tests {
         assert_eq!(m("loose.txt").as_deref(), Some("."));
         assert_eq!(m("newdir").as_deref(), Some("newdir"));
         assert_eq!(m("other/x").as_deref(), Some("other"));
-        assert_eq!(m(".macsync/staging/x"), None);
+        assert_eq!(m(".alpinesync/staging/x"), None);
     }
 
     /// No port is open before pairing; it opens once a peer is stored.
@@ -1374,7 +1374,7 @@ mod tests {
     /// unknown network and opens once the network is trusted.
     #[test]
     fn hides_in_unknown_networks() {
-        std::env::set_var("MACSYNC_NETWORK_ID", "test-network-1");
+        std::env::set_var("ALPINESYNC_NETWORK_ID", "test-network-1");
         let d = tempfile::tempdir().unwrap();
         let cfg = Config {
             root: d.path().join("root"),

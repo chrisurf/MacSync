@@ -1,6 +1,6 @@
 //! "This Mac wins": make the local state of a folder or file the newer one,
 //! so that the other Mac takes it over completely – its differing files are
-//! replaced, files only it has are removed (both into its MacSync trash).
+//! replaced, files only it has are removed (both into its Alpine Sync trash).
 
 use std::collections::BTreeSet;
 

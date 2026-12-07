@@ -15,7 +15,7 @@ pub struct Config {
     /// The root directory whose children are synchronised.
     pub root: PathBuf,
     /// Database, identity and conflict store. Defaults to
-    /// `~/Library/Application Support/MacSync` (macOS) or
+    /// `~/Library/Application Support/AlpineSync` (macOS) or
     /// `$XDG_DATA_HOME/macsync`.
     pub state_dir: Option<PathBuf>,
     /// Address of the protocol server.
@@ -81,7 +81,7 @@ pub struct SyncConfig {
     /// Synchronise Git's own folders (`.git`). Default: yes.
     pub sync_git: bool,
     pub tombstone_ttl_days: u64,
-    /// Previous versions in the MacSync trash are removed after this many
+    /// Previous versions in the Alpine Sync trash are removed after this many
     /// days …
     pub trash_retention_days: u64,
     /// … or, oldest first, as soon as the trash holds more than this many
@@ -181,27 +181,38 @@ pub fn expand(p: &Path) -> PathBuf {
 
 /// Default location of the configuration file.
 pub fn default_config_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("MACSYNC_CONFIG") {
+    if let Some(p) = macsync_fs::env_var("CONFIG") {
         return PathBuf::from(p);
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
-    base.join("macsync").join("config.toml")
+    config_base().join(APP_DIR).join("config.toml")
+}
+
+/// Folder name below `~/.config` (and `~/.local/share` on Linux).
+pub const APP_DIR: &str = "alpinesync";
+/// Folder name below `~/Library/Application Support` and `~/Library/Logs`.
+pub const APP_DIR_MAC: &str = "AlpineSync";
+
+pub(crate) fn config_base() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
+}
+
+pub(crate) fn state_base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home().join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"))
+    }
 }
 
 /// Default state directory for this platform.
 pub fn default_state_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/MacSync")
-    } else {
-        let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
-        base.join("macsync")
-    }
+    state_base().join(if cfg!(target_os = "macos") { APP_DIR_MAC } else { APP_DIR })
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         let s = std::fs::read_to_string(path)
-            .with_context(|| format!("read config {} (run `macsync init` first)", path.display()))?;
+            .with_context(|| format!("read config {} (run `alpinesync init` first)", path.display()))?;
         let cfg: Config = toml::from_str(&s).with_context(|| format!("parse config {}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
@@ -212,7 +223,7 @@ impl Config {
             std::fs::create_dir_all(p)?;
         }
         let body = toml::to_string_pretty(self)?;
-        std::fs::write(path, format!("# MacSync configuration\n# Docs: docs/operations.md\n\n{body}"))?;
+        std::fs::write(path, format!("# Alpine Sync configuration\n# Docs: docs/operations.md\n\n{body}"))?;
         Ok(())
     }
 

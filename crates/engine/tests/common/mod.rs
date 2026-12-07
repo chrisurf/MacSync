@@ -83,7 +83,7 @@ pub enum Node {
     Link(PathBuf),
 }
 
-/// Recursive snapshot of a directory (excluding `.macsync`, process-local
+/// Recursive snapshot of a directory (excluding `.alpinesync`, process-local
 /// Git files and the raw index, which is compared semantically).
 pub fn snapshot(root: &Path) -> BTreeMap<String, Node> {
     let mut out = BTreeMap::new();
@@ -97,7 +97,7 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Node>) {
     for e in rd {
         let p = e.path();
         let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-        if rel == ".macsync" || rel.ends_with(".lock") {
+        if rel == ".alpinesync" || rel.ends_with(".lock") {
             continue;
         }
         let md = fs::symlink_metadata(&p).unwrap();
@@ -159,7 +159,7 @@ pub fn assert_fsck(dir: &Path) {
     );
 }
 
-/// All refs, stashes and HEAD of a repository (to prove MacSync never
+/// All refs, stashes and HEAD of a repository (to prove Alpine Sync never
 /// creates history).
 pub fn refs(dir: &Path) -> String {
     let mut s = git(dir, &["for-each-ref", "--format=%(refname) %(objectname)"]);

@@ -28,7 +28,7 @@ enum IPC {
     }
 
     /// Stops the daemon behind the socket (also one this app did not start):
-    /// SIGINT to the peer process if it is a `macsync`, then waits up to 5 s.
+    /// SIGINT to the peer process if it is a `alpinesync`, then waits up to 5 s.
     /// Blocking. `true` once no daemon listens any more.
     static func stopDaemon() -> Bool {
         let fd = connectSocket(timeout: 1)
@@ -40,7 +40,8 @@ enum IPC {
         guard rc == 0, pid > 0 else { return false }
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
-              URL(fileURLWithPath: String(cString: path)).lastPathComponent == "macsync" else { return false }
+              ["alpinesync", "macsync"].contains(URL(fileURLWithPath: String(cString: path)).lastPathComponent)
+        else { return false }
         kill(pid, SIGINT)
         for _ in 0..<50 {
             if !isListening() { return true }
@@ -107,7 +108,7 @@ enum IPC {
     }
 }
 
-/// Runs the bundled `macsync` CLI.
+/// Runs the bundled `alpinesync` CLI.
 enum CLI {
     struct Failure: LocalizedError {
         let message: String
@@ -115,7 +116,7 @@ enum CLI {
     }
 
     /// Takes over a RepoSync (≤ 0.2.x) installation before the app looks for
-    /// its configuration: `macsync migrate` moves config, state and database.
+    /// its configuration: `alpinesync migrate` moves config, state and database.
     static func migrate() {
         guard let bin = Paths.binary else { return }
         let p = Process()
@@ -130,7 +131,7 @@ enum CLI {
     /// Runs to completion; returns stdout, throws with stderr on failure.
     /// `env` adds variables, e.g. a secret that must not appear in `ps`.
     static func run(_ args: [String], env: [String: String] = [:]) async throws -> String {
-        guard let bin = Paths.binary else { throw Failure(message: "macsync nicht gefunden") }
+        guard let bin = Paths.binary else { throw Failure(message: "alpinesync nicht gefunden") }
         return try await withCheckedThrowingContinuation { cont in
             let p = Process()
             p.executableURL = bin
@@ -168,7 +169,7 @@ enum CLI {
     /// Starts a long-running command and delivers each stdout line.
     static func stream(_ args: [String], line: @escaping @Sendable (String) -> Void,
                        done: @escaping @Sendable (Int32, String) -> Void) -> Process? {
-        guard let bin = Paths.binary else { done(1, "macsync nicht gefunden"); return nil }
+        guard let bin = Paths.binary else { done(1, "alpinesync nicht gefunden"); return nil }
         let p = Process()
         p.executableURL = bin
         p.arguments = ["--config", Paths.config.path] + args

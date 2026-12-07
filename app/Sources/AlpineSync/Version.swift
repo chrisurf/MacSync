@@ -3,14 +3,14 @@ import AppKit
 /// Versions of the app, its helper and the daemon, and the launch checks
 /// (single instance, installed copy in /Applications).
 enum Version {
-    static let installed = URL(fileURLWithPath: "/Applications/MacSync.app")
+    static let installed = URL(fileURLWithPath: "/Applications/Alpine Sync.app")
 
     /// CFBundleShortVersionString of a bundle (this app: `nil` → main bundle).
     static func bundle(_ url: URL? = nil) -> String? {
         (url.flatMap(Bundle.init(url:)) ?? Bundle.main).infoDictionary?["CFBundleShortVersionString"] as? String
     }
 
-    /// `macsync --version` without the leading "macsync",
+    /// `alpinesync --version` without the leading "alpinesync",
     /// e.g. "0.5.0 (0309498b5b, 2026-10-28)". Blocking.
     static func helper(_ bin: URL?) -> String? {
         guard let bin, FileManager.default.isExecutableFile(atPath: bin.path) else { return nil }
@@ -25,7 +25,7 @@ enum Version {
         p.waitUntilExit()
         let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard p.terminationStatus == 0, !s.isEmpty else { return nil }
-        return s.hasPrefix("macsync ") ? String(s.dropFirst("macsync ".count)) : s
+        return s.hasPrefix("alpinesync ") ? String(s.dropFirst("alpinesync ".count)) : s
     }
 
     /// "0.5.0 (0309498b5b, 2026-10-28)" → "0.5.0 (0309498)".
@@ -41,10 +41,10 @@ enum Version {
     /// Test runs (screenshots, own configuration) skip the launch checks.
     static var isTestRun: Bool {
         let env = ProcessInfo.processInfo.environment
-        return env["MACSYNC_SNAPSHOT"] != nil || env["MACSYNC_CONFIG"] != nil || env["MACSYNC_DEV"] != nil
+        return env["ALPINESYNC_SNAPSHOT"] != nil || env["ALPINESYNC_CONFIG"] != nil || env["ALPINESYNC_DEV"] != nil
     }
 
-    /// Only one MacSync at a time, preferably the one in /Applications.
+    /// Only one Alpine Sync at a time, preferably the one in /Applications.
     /// `false`: this instance quits (another one takes over).
     @MainActor
     static func launchChecks() -> Bool {
@@ -61,10 +61,10 @@ enum Version {
         let here = Bundle.main.bundleURL.standardizedFileURL
         guard here.path != installed.path, FileManager.default.fileExists(atPath: installed.path) else { return true }
         let mine = describe(bundle: Bundle.main.bundleURL, helper: Paths.binary)
-        let theirs = describe(bundle: installed, helper: installed.appendingPathComponent("Contents/Helpers/macsync"))
+        let theirs = describe(bundle: installed, helper: installed.appendingPathComponent("Contents/Helpers/alpinesync"))
         let alert = NSAlert()
-        alert.messageText = "Diese MacSync liegt nicht in „Programme“"
-        alert.informativeText = "Diese MacSync liegt nicht in „Programme“ (Version \(mine), \(Paths.display(here.path))). "
+        alert.messageText = "Diese Alpine-Sync-App liegt nicht in „Programme“"
+        alert.informativeText = "Diese Alpine-Sync-App liegt nicht in „Programme“ (Version \(mine), \(Paths.display(here.path))). "
             + "Die installierte Version \(theirs) öffnen?"
         alert.addButton(withTitle: "Installierte öffnen")
         alert.addButton(withTitle: "Diese verwenden")
