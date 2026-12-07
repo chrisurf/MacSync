@@ -14,6 +14,12 @@ Sicherheitsmeldungen schnell und kontrolliert einspielen.
 
 ## Automatisch (GitHub)
 
+**Seit 0.5.0 laufen keine Workflows mehr automatisch** (Budget für GitHub
+Actions): `ci.yml`, `deps.yml` und `release.yml` haben nur noch
+`workflow_dispatch`, die übrigen Auslöser sind auskommentiert. Getestet wird
+lokal mit Claude Code (`make check`, siehe `CLAUDE.md`). Die Punkte unten
+beschreiben den Zustand, wenn die Auslöser wieder eingeschaltet sind.
+
 1. **Dependabot** (`.github/dependabot.yml`): **abgeschaltet**
    (`open-pull-requests-limit: 0`), seit 0.5.0. Updates kommen von Hand
    (`make update-deps`, siehe unten) gebündelt in den Feature-Branch, statt
@@ -42,10 +48,10 @@ make outdated          # neue Rust-Version? Crate-Updates? Sicherheitsmeldungen?
 make update-deps       # Cargo.lock auf neueste kompatible Versionen, danach lint+test
 make update-toolchain  # neueste stabile Rust-Version pinnen, danach lint+test
 make audit             # cargo deny check (vorher einmal: make tools)
-make check             # alles, was die CI prüft
+make check             # lint + test + audit – Pflicht vor jedem Push (keine CI)
 ```
 
-Danach committen, pushen, CI abwarten, auf beiden Macs `make update`.
+Danach committen, pushen, auf beiden Macs `make update`.
 
 ## Reaktion auf eine Sicherheitsmeldung
 

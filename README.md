@@ -133,7 +133,7 @@ Alle Befehle: `make help` · Kurzanleitung: [MAKE-HELP.md](MAKE-HELP.md)
 ## Entwicklung
 
 ```sh
-make check         # lint + test + audit (wie die CI)
+make check         # lint + test + audit – lokal vor jedem Push (keine CI)
 make e2e           # zwei echte Daemons auf diesem Rechner
 make app           # build/MacSync.app
 make pkg           # build/MacSync-<version>-arm64.pkg
